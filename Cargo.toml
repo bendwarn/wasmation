@@ -22,8 +22,9 @@ wasmtime-wasi = { version = "39", default-features = false, features = ["p2"] }
 cua-driver-sdk = { git = "https://github.com/trycua/cua.git", rev = "0ed7da29a625d5231db674ac6f50aa54cd417ef0" }
 cua-driver-contract = { git = "https://github.com/trycua/cua.git", rev = "0ed7da29a625d5231db674ac6f50aa54cd417ef0" }
 
-[build-dependencies]
-cc = "1"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSString"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNObservation", "VNRequest", "VNRecognizeTextRequest", "VNRequestHandler", "objc2-core-foundation"] }
 
 [profile.dev]
 debug = 0

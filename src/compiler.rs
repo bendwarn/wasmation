@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-pub const EXAMPLE: &str = include_str!("../guest/src/script.rs");
+pub const EXAMPLE: &str = include_str!("../script/click_beast_grid.rs");
 const TEMPLATE: &[(&str, &str)] = &[
     ("Cargo.toml", include_str!("../guest/Cargo.toml")),
     ("Cargo.lock", include_str!("../guest/Cargo.lock")),

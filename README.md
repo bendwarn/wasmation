@@ -13,9 +13,9 @@ cargo run --locked
 
 1. 保持「模擬視窗」，直接按「預覽」。右側會在武器欄顯示 18 個點，底部顯示 `0 / 18`。
 2. 按「模擬執行」，點位會依序變綠。中途按「停止」可取消後續操作。模擬模式不需要 macOS 桌面權限。
-3. 將範例的 `for row in 0..3` 改成 `for row in 0..2`，按「更新預覽」。應只剩 12 個點，桌面程式不需重編。用「另存」保留修改，關閉 App 前記得存檔。
+3. 將範例的 `ROWS: u32 = 3` 改成 `ROWS: u32 = 2`，按「更新預覽」。應只剩 12 個點，桌面程式不需重編。用「另存」保留修改，關閉 App 前記得存檔。
 
-「開啟」可載入[同格式的 Rust 腳本](guest/src/script.rs)，或符合 [click-script WIT](guest/wit/desktop.wit) 的 `.wasm` 元件。Rust 腳本需要 `anchor_text()` 和 `plan(...)`，一般只提供 `main()` 的程式無法直接使用。載入現成元件可以略過 Cargo。
+「開啟」可載入[格子點擊腳本](script/click_beast_grid.rs)，或符合 [click-script WIT](guest/wit/desktop.wit) 的 `.wasm` 元件。Rust 腳本需要 `anchor_text()` 和 `plan(...)`，一般只提供 `main()` 的程式無法直接使用。載入現成元件可以略過 Cargo。
 
 ## 操作實際視窗
 
@@ -44,4 +44,4 @@ cargo run --locked -- --demo
 cargo run --locked -- --preview /path/to/weapon.png
 ```
 
-詳細的循序圖、流程圖、權限和技術選型見[架構文件](WASM_DESKTOP_AUTOMATION.md)。原始 [Swift 腳本](script/click_beast_grid.swift) 僅供比對，App 不會執行該腳本。
+詳細的循序圖、流程圖、權限和技術選型見[架構文件](WASM_DESKTOP_AUTOMATION.md)。Swift 原始碼保留在 Git 的 `330393f`。目前由 [Rust 版 Vision 辨識](src/vision.rs) 取得「武器」的中心，腳本選取目前分頁的 18 格，包含幻獸或飾品分頁。腳本不會按下「確定」。

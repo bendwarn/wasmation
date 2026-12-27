@@ -4,6 +4,8 @@ mod desktop;
 mod planner;
 mod run;
 mod ui;
+#[cfg(target_os = "macos")]
+mod vision;
 mod worker;
 
 use anyhow::{Context, Result};
@@ -73,7 +75,7 @@ impl run::DesktopDriver for Picture {
         let (width, height) = image::ImageReader::new(std::io::Cursor::new(&self.0))
             .with_guessed_format()?
             .into_dimensions()?;
-        let anchor = desktop::vision(&self.0, label, width, height)?;
+        let anchor = vision::anchor(&self.0, label, width, height)?;
         Ok(Frame {
             width,
             height,

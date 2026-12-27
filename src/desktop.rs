@@ -10,7 +10,7 @@ use cua_driver_contract::{
     InputDeliveryMode, ListWindowsInput, WindowStateOutput,
 };
 use cua_driver_sdk::CuaDriver;
-use std::{ffi::CString, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 pub fn permissions(request: bool) -> Result<()> {
     let status = if request {
@@ -175,7 +175,7 @@ impl DesktopDriver for LiveWindow<'_> {
         let (width, height) = image.dimensions();
         let anchor = match self.ax_anchor(&state, label, width, height) {
             Some(point) => point,
-            None => vision(&bytes, label, width, height)?,
+            None => crate::vision::anchor(&bytes, label, width, height)?,
         };
         self.last = Some(image);
         let snap = &state.images[0];
@@ -250,30 +250,6 @@ fn changed(before: &image::RgbImage, after: &image::RgbImage, point: Point) -> b
         }
     }
     diff >= 180
-}
-
-pub fn vision(bytes: &[u8], label: &str, width: u32, height: u32) -> Result<Point> {
-    unsafe extern "C" {
-        fn automation_anchor(
-            bytes: *const u8,
-            length: usize,
-            label: *const std::ffi::c_char,
-            x: *mut f64,
-            y: *mut f64,
-        ) -> i32;
-    }
-    let needle = CString::new(label)?;
-    let (mut x, mut y) = (0.0, 0.0);
-    // The Objective-C bridge consumes both slices synchronously, copying image
-    // data and writing two normalized coordinates before its pool is drained.
-    let status =
-        unsafe { automation_anchor(bytes.as_ptr(), bytes.len(), needle.as_ptr(), &mut x, &mut y) };
-    ensure!(status >= 0, "Vision 無法處理這張圖片");
-    ensure!(status == 1, "在視窗內找不到「{label}」");
-    Ok(Point {
-        x: x * width as f64,
-        y: y * height as f64,
-    })
 }
 
 #[cfg(test)]

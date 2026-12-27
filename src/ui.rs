@@ -43,7 +43,7 @@ struct Workspace {
 impl Default for Workspace {
     fn default() -> Self {
         Self {
-            name: "weapon-grid.rs".into(),
+            name: "click_beast_grid.rs".into(),
             source: Source::Rust(EXAMPLE.to_owned()),
             dirty: false,
             windows: Vec::new(),
@@ -378,7 +378,7 @@ fn App() -> Element {
                         button { disabled:busy || binary, onclick:move |_|state.write().save(), "另存" }
                         button { disabled:busy, onclick:move |_|{
                             let mut ws=state.write();
-                            if ws.can_replace() {ws.replace("weapon-grid.rs".into(),Source::Rust(EXAMPLE.into()));}
+                            if ws.can_replace() {ws.replace("click_beast_grid.rs".into(),Source::Rust(EXAMPLE.into()));}
                         }, "範例" }
                     }
                     match &ws.source {

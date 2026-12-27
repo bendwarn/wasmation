@@ -2,11 +2,11 @@
 
 **使用者寫好一份 `.rs`，選定視窗，按一次「執行」就能開始操作。** Dioxus Desktop 負責介面，Rust 宿主在需要時呼叫 Cargo 編譯腳本，再用 Wasmtime 執行元件，最後透過內嵌的 Cua Driver 操作指定視窗。更新腳本不用重編桌面 App，通常也不用重新向 macOS 授權。
 
-第一版已在 macOS 編譯並打包。Dioxus 模擬視窗和兩張既有截圖都已驗證 6 × 3 格武器欄規則，沿用 [Swift 腳本](script/click_beast_grid.swift) 的量測值。實際視窗的授權、擷取和 Brave 背景點擊仍待驗證。建置和操作方式見 [README](README.md)。
+第一版已在 macOS 編譯並打包。Dioxus 模擬視窗和兩張既有截圖都已驗證 6 × 3 格武器欄規則，[Rust 腳本](script/click_beast_grid.rs) 沿用舊 Swift 版的量測值。實際視窗的授權、擷取和 Brave 背景點擊仍待驗證。建置和操作方式見 [README](README.md)。
 
 ## 使用者故事｜從寫好 Rust 到第一次點擊
 
-> 我在編輯器寫好 `weapon-grid.rs`，選好 Brave 視窗後按「執行」。我希望平台自動處理編譯、找出「武器」文字並開始逐格點擊。寫錯時，我想直接看到原始碼行號，修好再按一次，期間不能誤跑上一次的腳本。
+> 我在編輯器寫好 `click_beast_grid.rs`，選好 Brave 視窗後按「執行」。我希望平台自動處理編譯、找出「武器」文字並開始逐格點擊。寫錯時，我想直接看到原始碼行號，修好再按一次，期間不能誤跑上一次的腳本。
 
 | 使用者動作 | 介面回饋 | 對目標視窗的影響 |
 | --- | --- | --- |
@@ -98,41 +98,7 @@ flowchart TD
 
 第一版約定使用者只寫 `anchor_text()` 和 `plan(...)`。平台維護一份小型 Rust 函式庫範本，提供 `Point`、`Cargo.toml`、`Cargo.lock`、WIT 和 [`wit-bindgen` 匯出程式碼][guest-bindgen]。執行時將編輯器快照放入範本的 `src/script.rs`，再把編譯錯誤的行號映射回使用者的檔案。一般只有 `fn main()` 的程式需要先改成這份介面。
 
-<details>
-<summary>查看使用者實際撰寫的 weapon-grid.rs</summary>
-
-```rust
-use super::Point;
-
-pub fn anchor_text() -> String {
-    "武器".to_owned()
-}
-
-pub fn plan(
-    anchor: Point,
-    width: u32,
-    height: u32,
-) -> Result<Vec<Point>, String> {
-    let mut points = Vec::with_capacity(18);
-    for row in 0..3 {
-        for col in 0..6 {
-            let x = anchor.x - 60.0 + f64::from(col) * 249.0;
-            let y = anchor.y + 245.0 + f64::from(row) * 249.0;
-            if !(0.0..f64::from(width)).contains(&x)
-                || !(0.0..f64::from(height)).contains(&y)
-            {
-                return Err("超出視窗".into());
-            }
-            points.push(Point { x, y });
-        }
-    }
-    Ok(points)
-}
-```
-
-範本把這份檔案當成 `script` 模組，從父模組匯入 WIT 產生的 `Point`。使用者只描述要點哪些位置。預覽、停止和檢查視窗都由宿主處理。
-
-</details>
+範例直接見 [click_beast_grid.rs](script/click_beast_grid.rs)。編輯器和 WASM 範本共用這份原始碼。檔案從父模組匯入 WIT 產生的 `Point`，宿主負責預覽、停止和檢查視窗。
 
 範本設為 `crate-type = ["cdylib"]`，並在專案目錄內執行下列命令。Rust 的 [`wasm32-wasip2` 目標][rust-component]可直接產生 WebAssembly 元件。桌面 App、Cua 和 Wasmtime 都留在本機端。
 
@@ -243,7 +209,7 @@ world click-script {
 4. **驗證計畫。** 確認本案例有 18 個不重複的有限座標，且全部落在截圖內。若選擇預覽，Dioxus 在同一張截圖上標出 1 到 18，然後結束。
 5. **執行並允許中止。** 直接執行使用本次新算出的點位。從預覽頁執行時也會重新定位，修改腳本或更換視窗會要求更新預覽。截圖尺寸、定位文字、點位數量改變，或定位點及任一點的任一軸偏差超過 1 像素時，停止並更新預覽。即使點位相同也不保證縮放或內容沒有改變。每次點擊前檢查取消狀態和目標視窗。
 
-**座標只轉換一次。** 現有 Swift 程式把截圖像素換成螢幕座標後交給 `CGEvent`。Cua 的[指定視窗點擊][cua-click]直接使用該視窗截圖的像素，不再加上螢幕原點。預覽圖縮放只影響畫面上的標記位置。
+**座標只轉換一次。** 舊版 Swift 程式把截圖像素換成螢幕座標後交給 `CGEvent`。Cua 的[指定視窗點擊][cua-click]直接使用該視窗截圖的像素，不再加上螢幕原點。預覽圖縮放只影響畫面上的標記位置。
 
 ### 驗收條件
 
