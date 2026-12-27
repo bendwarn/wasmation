@@ -27,6 +27,40 @@ rustomation preview script/click_beast_grid.rs --image /path/to/weapon.png
 
 `build` 驗證 WIT 後才會寫入輸出檔，預設與原始碼同名並改用 `.wasm` 副檔名。`preview` 和 `run` 都可以直接提供 `.rs` 或 `.wasm`，省略時使用內建的 18 格腳本。加上 `--json` 會將結果寫入標準輸出，進度與錯誤寫到標準錯誤。失敗會回傳非零結束碼。
 
+### 查詢應用程式和視窗
+
+用 `apps` 搜尋應用程式及 Bundle ID。查詢視窗還需要下節的兩項 macOS 權限。
+
+```sh
+rustomation apps brv
+rustomation apps brave --json
+rustomation windows "brv 神姬"
+rustomation windows "brv 神姬" --rust
+```
+
+搜尋忽略大小寫，允許依序跳字，也能以空格組合條件。每個詞都要命中應用程式名稱、Bundle ID 或視窗標題其中之一。完整相符優先，其次是前綴、連續片段、跳字。省略查詢文字會列出全部結果。若已有 fzf，可直接用 `rustomation windows | fzf --header-lines=1` 互動篩選。
+
+`--rust` 只輸出 Rust 程式碼，不會修改腳本或執行點擊。有多筆時可用 `rustomation windows --id 1234 --rust` 指定本次想參考的視窗。產生的程式碼使用 Bundle ID，取不到才改用 App 全名。請把標題縮短成穩定且能區分視窗的片段，例如把以下函式貼到自己的 `.rs`。
+
+```rust
+pub fn target() -> WindowSelector {
+    WindowSelector::new()
+        .bundle_id("com.brave.Browser")
+        .title_contains("神姬計劃X")
+}
+```
+
+`WindowSelector` 已由腳本範本提供。也能直接寫 `WindowSelector::new().app("Brave Browser").title_contains("神姬計劃X")`。執行時 `bundle_id` 或 `app` 至少指定一個，採完整比對，`title_contains` 是選填的連續子字串。這些比對都區分大小寫，所有條件必須同時成立。只匹配目前顯示的視窗標題，無法核實網址或搜尋未選取的分頁。
+
+```sh
+rustomation preview my_script.rs --demo
+rustomation preview my_script.rs
+```
+
+有 `target()` 時，第二行會預覽唯一符合的實際視窗。確認後使用 `rustomation run my_script.rs` 會重新查找並直接點擊。沒有符合的視窗或符合多個都會停止。手動指定 `--window` 可解決多筆相符的情形，指定的視窗仍須符合腳本條件。舊腳本及舊 WASM 沒有條件時，預覽預設模擬，執行必須指定 `--demo` 或 `--window`。
+
+在桌面版按「重新整理」，搜尋後從選單選取視窗。右側預覽區會顯示可複製的程式碼。貼到編輯器後選「依腳本選窗 · 實際視窗」，按「預覽」核對目標。搜尋框只篩選選單，不會修改腳本條件。
+
 ### 從終端機操作真實視窗
 
 ```sh
@@ -66,7 +100,7 @@ cargo run --locked
 1. 建議先執行 `./scripts/bundle-macos.sh`，固定從 `dist/Automation.app` 啟動。此腳本產生供本機測試的開發版，預設使用 ad hoc 簽章。可用環境變數 `CODESIGN_IDENTITY` 指定簽章身分。重編或改簽 App 可能需要重新授權。
 2. 在 App 按「授權」，會開啟第一個缺少的權限設定。也可以按底部「輔助使用 ↗」或「螢幕錄製 ↗」直達各頁，允許 Automation。若未列出，按「＋」加入 `dist/Automation.app`。必要時重開 App。按「重新整理」後，在上方選擇目標視窗。修改腳本沿用宿主的權限。
 3. 先用「預覽」核對截圖和點位。範例用「武器」中心左移 60、下移 245 像素作為第一格，間距為 249 像素。這些數值取自原本的畫面比例，改變縮放後需要重新校準。
-4. **「執行點擊」會直接操作選定的真實視窗。** 未曾預覽時可直接執行。有預覽後再修改程式或更換目標，需先更新預覽。執行時會重新定位，若點位變動超過 1 像素就停止並顯示新計畫。
+4. **「執行點擊」會直接操作選定的真實視窗。** 未曾預覽時可直接執行。有預覽後再修改程式或更換目標，需先更新預覽。執行時會重新定位，若視窗身分改變或點位變動超過 1 像素就停止並顯示新計畫。
 
 只要求背景派送。視窗失效、座標越界或結果不明時會停止，不會自動重試或改用前景點擊。已送出的事件無法撤回。當 Cua 無法提供確定結果，宿主用點擊附近的影像變化作為輔助判斷，動畫也可能造成誤判。**Brave 真實視窗的背景點擊尚待驗證。**
 

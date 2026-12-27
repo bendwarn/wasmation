@@ -13,3 +13,19 @@ interface planner {
 world click-script {
     export planner;
 }
+
+// Optional for components compiled before target selection was introduced.
+world target-spec {
+    record window-selector {
+        bundle-id: option<string>,
+        app: option<string>,
+        title-contains: option<string>,
+    }
+
+    export target: func() -> window-selector;
+}
+
+world targeted-script {
+    include click-script;
+    include target-spec;
+}

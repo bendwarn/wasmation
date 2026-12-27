@@ -16,7 +16,7 @@
 
 ### 循序圖｜誰在什麼時候做事
 
-以下以授權已具備的成功路徑為主。每次按下按鈕都建立新的任務，固定當下的原始碼內容、執行模式和目標視窗。使用者可以繼續編輯，修改從下一次執行才生效。
+以下以授權已具備的成功路徑為主。每次按下按鈕都建立新的任務，固定當下的原始碼內容、執行模式和選窗方式。使用者可以繼續編輯，修改從下一次執行才生效。
 
 ```mermaid
 sequenceDiagram
@@ -38,6 +38,15 @@ sequenceDiagram
         H->>H: 讀取快取的 .wasm
     end
     H->>W: 驗證 WIT，建立本次實例
+    opt 已匯出 target
+        H->>W: target()
+        W-->>H: 應用程式與視窗標題條件
+    end
+    opt 依腳本選窗
+        H->>D: 列出可用視窗
+        D-->>H: 應用程式、PID、視窗 ID、標題與範圍
+        H->>H: 查詢 Bundle ID，僅綁定唯一符合的視窗
+    end
     H->>W: anchor-text()
     W-->>H: 武器
     H->>D: 檢查授權並讀取指定視窗
@@ -62,7 +71,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    Start(["按執行或預覽"]) --> Bind["固定程式碼、模式與目標視窗"]
+    Start(["按執行或預覽"]) --> Bind["固定程式碼、模式與選窗方式"]
     Bind --> Source{"腳本格式？"}
     Source -->|WASM| Load
     Source -->|Rust| Cached{"有相符的 WASM 快取？"}
@@ -73,14 +82,18 @@ flowchart TD
     Built -->|是| Load
     Load --> Ready{"元件與 WIT 相容？"}
     Ready -->|否| Halt["停止並顯示原因，零點擊"]
-    Ready -->|是| Access{"指定視窗與權限有效？"}
+    Ready -->|是| Auto{"依腳本自動選窗？"}
+    Auto -->|是| Match{"有規則且唯一符合？"}
+    Match -->|否| Halt
+    Match -->|是| Access{"視窗符合條件且權限有效？"}
+    Auto -->|手動| Access
     Access -->|否| Halt
     Access -->|是| Observe["擷取指定視窗，定位文字並計算點位"]
     Observe --> Valid{"定位與點位有效？"}
     Valid -->|否| Halt
     Valid -->|是| Mode{"本次模式？"}
     Mode -->|預覽| Preview(["顯示編號，零點擊"])
-    Mode -->|執行| Compare{"已有預覽且點位改變？"}
+    Mode -->|執行| Compare{"已有預覽且目標或點位改變？"}
     Compare -->|是| Preview
     Compare -->|否| Guard{"目標仍有效且未取消？"}
     Guard -->|否| Stop(["停止，不再派送"])
@@ -96,7 +109,7 @@ flowchart TD
 
 ### 從單一 `.rs` 產生可載入的元件
 
-第一版約定使用者只寫 `anchor_text()` 和 `plan(...)`。平台維護一份小型 Rust 函式庫範本，提供 `Point`、`Cargo.toml`、`Cargo.lock`、WIT 和 [`wit-bindgen` 匯出程式碼][guest-bindgen]。執行時將編輯器快照放入範本的 `src/script.rs`，再把編譯錯誤的行號映射回使用者的檔案。一般只有 `fn main()` 的程式需要先改成這份介面。
+使用者需提供 `anchor_text()` 和 `plan(...)`，可加上 `target()` 宣告視窗條件。平台維護一份小型 Rust 函式庫範本，提供 `Point`、`Cargo.toml`、`Cargo.lock`、WIT 和 [`wit-bindgen` 匯出程式碼][guest-bindgen]。執行時將編輯器快照放入範本的 `src/script.rs`，再把編譯錯誤的行號映射回使用者的檔案。一般只有 `fn main()` 的程式需要先改成這份介面。
 
 範例直接見 [click_beast_grid.rs](script/click_beast_grid.rs)。編輯器和 WASM 範本共用這份原始碼。檔案從父模組匯入 WIT 產生的 `Point`，宿主負責預覽、停止和檢查視窗。
 
@@ -198,6 +211,21 @@ world click-script {
 ```
 
 宿主以 `wasmtime::component::bindgen!` 產生 Rust 綁定，載入匯出 `planner` 的 WASM 元件。Rust 標準函式庫可能帶入 WASI 介面。宿主連結 [WASI Preview 2][wasi-linker] 時使用[受限的執行環境][wasi-ctx]，不開放本機目錄、外部網路或直接鍵鼠操作。日後若腳本需要根據點擊後的畫面決定下一步，再擴充 WIT 介面。
+
+## 如何選擇視窗
+
+採用**模糊搜尋找候選、產生可讀的 Rust 條件、每次執行唯一比對**。查詢資料只留在宿主。WASM 匯出 `target()`，無法直接取得整份視窗清單。原本的 `click-script` 介面仍有效，新範本另提供 `target-spec` 匯出。實際用法見 [README](README.md#查詢應用程式和視窗)。
+
+| 方式 | 適合 | 限制及取捨 |
+|---|---|---|
+| App 與視窗清單、JSON | 查識別碼、串接工具 | 項目多時需要搜尋 |
+| 內建模糊搜尋或外接 fzf | 第一次尋找目標 | 排名會變，不能拿第一名自動點擊 |
+| 選一個視窗後產生 Rust 條件 | 日常撰寫腳本 | 標題若會變動，需留下穩定片段 |
+| 手動指定視窗 ID | 多個相似視窗並存 | ID 僅適用這次開啟的視窗 |
+| 跟隨前景視窗或游標 | 臨時操作 | 焦點會漂移，本版不採用 |
+| 瀏覽器分頁網址 | 同標題、不同網站 | 需要額外的瀏覽器整合，本版不支援 |
+
+Cua 的 `list_apps` 提供名稱和 Bundle ID。`list_windows` 提供每個視窗的 PID，宿主透過 macOS 的 `NSRunningApplication` 查該 PID 的 Bundle ID。腳本若已指定 Bundle ID，執行時查不到就視為不符。自動選窗成功後固定 PID、視窗 ID、標題、應用程式與範圍。每次點擊前檢查這份資料，發現變更就停止。Dioxus 也會比較預覽和執行的目標，CLI 的兩次獨立呼叫則不共用預覽。
 
 ## 用 Brave 武器欄驗證設計
 

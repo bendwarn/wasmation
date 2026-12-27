@@ -6,8 +6,8 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cua_driver_contract::{
-    ActionEffect, ActionTarget, ClickButton, ClickInput, ClickPosition, GetWindowStateInput,
-    InputDeliveryMode, ListWindowsInput, WindowStateOutput,
+    ActionEffect, ActionTarget, AppInfo, ClickButton, ClickInput, ClickPosition,
+    GetWindowStateInput, InputDeliveryMode, ListAppsInput, ListWindowsInput, WindowStateOutput,
 };
 use cua_driver_sdk::CuaDriver;
 use std::{sync::Arc, time::Duration};
@@ -97,6 +97,13 @@ impl Desktop {
         };
         Ok(Self { rt, driver })
     }
+    pub fn apps(&self) -> Result<Vec<AppInfo>> {
+        Ok(self
+            .rt
+            .block_on(self.driver.list_apps(ListAppsInput {}))?
+            .apps)
+    }
+
     pub fn windows(&self, pid: Option<u32>) -> Result<Vec<Window>> {
         let list = self
             .rt
@@ -120,7 +127,16 @@ impl Desktop {
                 if pid == std::process::id() {
                     return None;
                 }
+                // Cua WindowInfo has no bundle ID. Look up just this running
+                // process, avoiding an installed-app scan on every click.
+                let bundle_id =
+                    objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(
+                        pid.try_into().ok()?,
+                    )
+                    .and_then(|app| app.bundleIdentifier())
+                    .map(|id| id.to_string());
                 Some(Window {
+                    bundle_id,
                     pid,
                     id: w.window_id,
                     title: w.title,
@@ -205,6 +221,9 @@ impl LiveWindow<'_> {
 }
 
 impl DesktopDriver for LiveWindow<'_> {
+    fn window(&self) -> Option<&Window> {
+        Some(self.window)
+    }
     fn check_target(&mut self) -> Result<()> {
         permissions(false)?;
         let windows = self.desktop.windows(Some(self.window.pid))?;

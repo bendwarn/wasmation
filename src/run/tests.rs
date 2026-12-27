@@ -1,5 +1,18 @@
 use super::*;
 
+impl Job {
+    fn run(
+        &self,
+        rt: &Runtime,
+        cache: &Path,
+        driver: &mut dyn DesktopDriver,
+        mut report: impl FnMut(Progress),
+    ) -> Result<()> {
+        let script = self.prepare(rt, cache, &mut report)?;
+        self.run_prepared(script, driver, report)
+    }
+}
+
 #[derive(Default)]
 struct Recorder {
     sent: Vec<Point>,
@@ -35,6 +48,7 @@ fn sample_job() -> Job {
 
 fn two_points() -> Arc<Preview> {
     Arc::new(Preview {
+        window: None,
         label: "武器".into(),
         frame: Demo.locate("武器").unwrap(),
         points: vec![Point { x: 0., y: 0. }, Point { x: 10., y: 10. }],
@@ -138,6 +152,7 @@ fn rust_wasm_roundtrip_cache_diagnostics_and_fuel() -> Result<()> {
     assert_eq!(prior.as_ref().unwrap().points.len(), 18);
     let artifact = compiler::build(cache, compiler::EXAMPLE, &job.cancel)?;
     assert!(artifact.cached);
+    assert!(runtime.load(&artifact.bytes)?.target.is_none());
 
     job.mode = Mode::Execute;
     job.prior = prior;
@@ -165,4 +180,24 @@ fn rust_wasm_roundtrip_cache_diagnostics_and_fuel() -> Result<()> {
     assert!(format!("{err:#}").contains("fuel"), "{err:#}");
     assert!(driver.sent.is_empty());
     Ok(())
+}
+
+#[test]
+fn preview_cannot_move_to_another_window_with_identical_pixels() {
+    let mut before = two_points();
+    Arc::make_mut(&mut before).window = Some(Window {
+        id: 1,
+        pid: 2,
+        app: "Test".into(),
+        title: "Same".into(),
+        bundle_id: None,
+        bounds: [0., 0., 800., 600.],
+    });
+    let mut after = before.clone();
+    Arc::make_mut(&mut after).window.as_mut().unwrap().id = 3;
+    let mut job = sample_job();
+    job.prior = Some(before);
+    let mut driver = Recorder::default();
+    assert!(job.dispatch(after, &mut driver, &mut |_| {}).is_err());
+    assert!(driver.sent.is_empty());
 }

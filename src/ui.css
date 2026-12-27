@@ -195,3 +195,14 @@ footer.error, footer.error b { color:#ac2b1d; }
   .details { height:130px; }
   .panels { padding:12px; gap:12px; }
 }
+.targets input {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: inherit;
+  height: 36px;
+  min-width: 75px;
+  width: clamp(82px, 10vw, 148px);
+  padding: 0 8px;
+}
+.target-code { font: 12px/1.45 var(--mono); margin-top: 10px; -webkit-user-select: text; overflow: auto; }
+.target-label { font-size: 13px; color: #526264; margin-bottom: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

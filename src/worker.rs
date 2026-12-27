@@ -73,19 +73,30 @@ impl Worker {
                 job.cancel.request();
             }
         };
+        let prepared = job.prepare(rt, &cache, report)?;
         match target {
-            Target::Demo => job.run(rt, &cache, &mut Demo, report),
+            Target::Demo => job.run_prepared(prepared, &mut Demo, report),
             #[cfg(target_os = "macos")]
-            Target::Window(window) => {
-                let desktop = self
-                    .desktop
-                    .as_ref()
-                    .ok_or_else(|| anyhow::anyhow!("請先重新整理視窗"))?;
-                let mut driver = desktop.bind(&window);
-                job.run(rt, &cache, &mut driver, report)
+            Target::Script => {
+                let rule = prepared.target.as_ref().ok_or_else(|| {
+                    anyhow::anyhow!("腳本未宣告 target()，請選擇視窗或加入視窗條件")
+                })?;
+                let windows = self.windows(false)?;
+                let window = rule.resolve(&windows)?;
+                job.run_prepared(prepared, &mut self.live(window)?, report)
             }
+            #[cfg(target_os = "macos")]
+            Target::Window(w) => job.run_prepared(prepared, &mut self.live(&w)?, report),
             #[cfg(not(target_os = "macos"))]
-            Target::Window(_) => anyhow::bail!("目前只有 macOS 支援操作真實視窗"),
+            _ => anyhow::bail!("目前只有 macOS 支援操作真實視窗"),
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn live<'a>(&'a self, w: &'a Window) -> Result<crate::desktop::LiveWindow<'a>> {
+        self.desktop
+            .as_ref()
+            .map(|d| d.bind(w))
+            .ok_or_else(|| anyhow::anyhow!("請先重新整理視窗"))
     }
 }

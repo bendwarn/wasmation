@@ -4,6 +4,7 @@ mod compiler;
 mod desktop;
 mod planner;
 mod run;
+mod selector;
 #[cfg(feature = "desktop")]
 mod ui;
 #[cfg(target_os = "macos")]

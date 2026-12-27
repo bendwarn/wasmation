@@ -31,8 +31,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// 列出可用視窗及其 ID
-    Windows,
+    /// 用名稱或 Bundle ID 模糊搜尋應用程式
+    Apps {
+        #[arg(default_value = "")]
+        query: String,
+    },
+    /// 用應用程式、Bundle ID 或標題模糊搜尋視窗
+    Windows(WindowArgs),
     /// 檢查 macOS 權限，或開啟指定的權限設定
     Permissions {
         #[arg(long, value_enum, conflicts_with = "request")]
@@ -47,16 +52,19 @@ enum Action {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// 預覽點位，不送出點擊。預設使用模擬視窗
+    /// 預覽點位，優先採用腳本 target()，未宣告時使用模擬視窗
     Preview {
         /// .rs 或 .wasm，省略時使用內建的 18 格腳本
         script: Option<PathBuf>,
-        #[arg(long, conflicts_with = "window")]
+        #[arg(long, conflicts_with_all = ["window", "demo"])]
         image: Option<PathBuf>,
+        /// 略過自動選窗，使用模擬視窗
+        #[arg(long, conflicts_with = "window")]
+        demo: bool,
         #[arg(long, value_name = "ID")]
         window: Option<u64>,
     },
-    /// 執行腳本，必須選擇模擬或指定真實視窗 ID
+    /// 依腳本 target() 操作唯一相符的視窗，或明確指定 --demo / --window
     Run(RunArgs),
     /// 使用模擬視窗執行腳本，不操作桌面
     Demo { script: Option<PathBuf> },
@@ -66,12 +74,24 @@ enum Action {
 }
 
 #[derive(Args)]
-#[command(group(clap::ArgGroup::new("target").required(true).args(["demo","window"])))]
+struct WindowArgs {
+    #[arg(default_value = "")]
+    query: String,
+    /// 只顯示此視窗
+    #[arg(long)]
+    id: Option<u64>,
+    /// 由唯一結果產生可貼進 .rs 的 target()，不執行
+    #[arg(long, conflicts_with = "json")]
+    rust: bool,
+}
+
+#[derive(Args)]
 struct RunArgs {
     /// .rs 或 .wasm，省略時使用內建的 18 格腳本
+    #[arg(required_unless_present_any = ["demo", "window"])]
     script: Option<PathBuf>,
     /// 僅模擬點擊
-    #[arg(long)]
+    #[arg(long, conflicts_with = "window")]
     demo: bool,
     /// 依照 windows 列出的 ID 對該視窗實際點擊
     #[arg(long, value_name = "ID")]
@@ -114,16 +134,25 @@ pub fn run() -> Result<()> {
             Cli::command().print_help()?;
             Ok(())
         }
-        Some(Action::Windows) => windows(json),
+        Some(Action::Apps { query }) => apps(&query, json),
+        Some(Action::Windows(args)) => windows(args, json),
         Some(Action::Permissions { open, request }) => permissions(open, request, json),
         Some(Action::Build { script, output }) => build(&script, output, json),
         Some(Action::Preview {
             script,
             image,
+            demo,
             window,
-        }) => execute(Mode::Preview, script, image, window, json),
-        Some(Action::Run(args)) => execute(Mode::Execute, args.script, None, args.window, json),
-        Some(Action::Demo { script }) => execute(Mode::Execute, script, None, None, json),
+        }) => execute(Mode::Preview, script, image, window, demo, json),
+        Some(Action::Run(args)) => execute(
+            Mode::Execute,
+            args.script,
+            None,
+            args.window,
+            args.demo,
+            json,
+        ),
+        Some(Action::Demo { script }) => execute(Mode::Execute, script, None, None, true, json),
     }
 }
 
@@ -172,24 +201,71 @@ fn build(path: &Path, output: Option<PathBuf>, json: bool) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn windows(json: bool) -> Result<()> {
-    crate::desktop::permissions(false)?;
-    let list = crate::desktop::Desktop::new()?.windows(None)?;
+fn apps(query: &str, json: bool) -> Result<()> {
+    let mut hits = crate::desktop::Desktop::new()?
+        .apps()?
+        .into_iter()
+        .filter_map(|app| {
+            let score = crate::selector::score(
+                query,
+                &[&app.name, app.bundle_id.as_deref().unwrap_or_default()],
+            )?;
+            Some((score, app))
+        })
+        .collect::<Vec<_>>();
+    hits.sort_by_key(|(score, _)| *score);
     if json {
-        let rows: Vec<_> = list
+        let rows: Vec<_> = hits
             .iter()
-            .map(|w| json!({"id":w.id,"pid":w.pid,"app":w.app,"title":w.title,"bounds":w.bounds}))
+            .map(|(_, a)| json!({"app":a.name,"bundle_id":a.bundle_id,"running":a.running}))
             .collect();
         println!("{}", json!(rows));
     } else {
-        println!("ID\tPID\tAPP\tTITLE");
-        for w in list {
+        println!("APP\tBUNDLE_ID");
+        for (_, a) in hits {
             println!(
-                "{}\t{}\t{}\t{}",
+                "{}\t{}",
+                printable(&a.name),
+                printable(a.bundle_id.as_deref().unwrap_or("-"))
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn printable(s: &str) -> String {
+    s.replace(char::is_control, " ")
+}
+
+#[cfg(target_os = "macos")]
+fn windows(args: WindowArgs, json: bool) -> Result<()> {
+    crate::desktop::permissions(false)?;
+    let list = crate::desktop::Desktop::new()?.windows(None)?;
+    let mut hits = list
+        .iter()
+        .filter(|w| args.id.is_none_or(|id| w.id == id))
+        .filter_map(|w| Some((w.search_score(&args.query)?, w)))
+        .collect::<Vec<_>>();
+    hits.sort_by_key(|(score, _)| *score);
+    let matches = hits.into_iter().map(|(_, w)| w);
+    if args.rust {
+        println!("{}", crate::selector::unique(matches)?.rust_target());
+    } else if json {
+        let rows: Vec<_> = matches
+            .map(|w| json!({"id":w.id,"pid":w.pid,"app":w.app,"bundle_id":w.bundle_id,"title":w.title,"bounds":w.bounds}))
+            .collect();
+        println!("{}", json!(rows));
+    } else {
+        println!("ID\tPID\tAPP\tBUNDLE_ID\tTITLE");
+        for w in matches {
+            println!(
+                "{}\t{}\t{}\t{}\t{}",
                 w.id,
                 w.pid,
-                w.app,
-                w.title.replace(char::is_control, " ")
+                printable(&w.app),
+                printable(w.bundle_id.as_deref().unwrap_or("-")),
+                printable(&w.title)
             );
         }
     }
@@ -223,7 +299,11 @@ fn permissions(open: Option<Pane>, request: bool, json: bool) -> Result<()> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn windows(_: bool) -> Result<()> {
+fn apps(_: &str, _: bool) -> Result<()> {
+    bail!("查詢應用程式需要 macOS")
+}
+#[cfg(not(target_os = "macos"))]
+fn windows(_: WindowArgs, _: bool) -> Result<()> {
     bail!("視窗操作需要 macOS")
 }
 #[cfg(not(target_os = "macos"))]
@@ -236,6 +316,7 @@ fn execute(
     script: Option<PathBuf>,
     image: Option<PathBuf>,
     window: Option<u64>,
+    force_demo: bool,
     json: bool,
 ) -> Result<()> {
     let job = Job {
@@ -244,49 +325,69 @@ fn execute(
         cancel: Cancel::default(),
         prior: None,
     };
+    let prepared = job.prepare(&Runtime::new()?, &cache_dir()?, |event| {
+        if let Progress::Status(s) = event {
+            eprintln!("{s}");
+        }
+    })?;
     let mut picture;
     let mut demo = Demo;
     #[cfg(target_os = "macos")]
     let (desktop, target, mut live);
-    let driver: &mut dyn DesktopDriver = match (image, window) {
-        (Some(path), None) if mode == Mode::Preview => {
-            picture = Picture(
-                fs::read(&path).with_context(|| format!("無法讀取圖片 {}", path.display()))?,
-            );
-            &mut picture
-        }
+    let driver: &mut dyn DesktopDriver = if let Some(path) = image {
+        picture =
+            Picture(fs::read(&path).with_context(|| format!("無法讀取圖片 {}", path.display()))?);
+        &mut picture
+    } else if force_demo || (mode == Mode::Preview && window.is_none() && prepared.target.is_none())
+    {
+        &mut demo
+    } else {
+        ensure!(
+            window.is_some() || prepared.target.is_some(),
+            "腳本未宣告 target()，請指定 --demo 或 --window ID"
+        );
         #[cfg(target_os = "macos")]
-        (None, Some(id)) => {
+        {
             crate::desktop::permissions(false)?;
             desktop = crate::desktop::Desktop::new()?;
-            target = desktop
-                .windows(None)?
-                .into_iter()
-                .find(|w| w.id == id)
-                .with_context(|| format!("找不到視窗 {id}，請重新執行 rustomation windows"))?;
+            let windows = desktop.windows(None)?;
+            target = match window {
+                Some(id) => windows
+                    .iter()
+                    .find(|w| w.id == id)
+                    .with_context(|| format!("找不到視窗 {id}，請重新執行 rustomation windows"))?,
+                None => prepared
+                    .target
+                    .as_ref()
+                    .context("缺少 target()")?
+                    .resolve(&windows)?,
+            }
+            .clone();
+            eprintln!(
+                "目標視窗 #{} · {} · {}",
+                target.id,
+                printable(&target.app),
+                printable(&target.title)
+            );
             live = desktop.bind(&target);
             &mut live
         }
-        (None, None) => &mut demo,
-        _ => bail!("圖片僅可預覽，真實視窗需要 macOS"),
+        #[cfg(not(target_os = "macos"))]
+        bail!("真實視窗需要 macOS")
     };
+    let window = driver.window().map(|w| w.id);
     let mut plan = None;
     let mut completed = 0;
-    job.run(
-        &Runtime::new()?,
-        &cache_dir()?,
-        driver,
-        |event| match event {
-            Progress::Status(s) => eprintln!("{s}"),
-            Progress::Plan(p) => plan = Some(p),
-            Progress::Clicked(n) => {
-                completed = n;
-                if !json {
-                    eprintln!("已確認 {n} 個點");
-                }
+    job.run_prepared(prepared, driver, |event| match event {
+        Progress::Status(s) => eprintln!("{s}"),
+        Progress::Plan(p) => plan = Some(p),
+        Progress::Clicked(n) => {
+            completed = n;
+            if !json {
+                eprintln!("已確認 {n} 個點");
             }
-        },
-    )?;
+        }
+    })?;
     let p = plan.context("腳本未回傳計畫")?;
     let f = &p.frame;
     let simulated = mode == Mode::Execute && window.is_none();
@@ -362,7 +463,15 @@ mod tests {
     }
 
     #[test]
-    fn requires_one_explicit_execution_target() {
+    fn supports_script_selection_and_exclusive_overrides() {
+        assert!(matches!(
+            command("run script.rs"),
+            Ok(Action::Run(RunArgs {
+                window: None,
+                demo: false,
+                ..
+            }))
+        ));
         assert!(command("run").is_err());
         assert!(command("run script.rs --window 42 --demo").is_err());
         assert!(command("run script.rs --image anything.png").is_err());
@@ -406,6 +515,23 @@ mod tests {
             command("--demo"),
             Ok(Action::Demo { script: None })
         ));
+    }
+
+    #[test]
+    fn discovery_is_separate_from_execution() {
+        assert!(matches!(command("apps brv"),Ok(Action::Apps {query}) if query == "brv"));
+        assert!(matches!(
+            command("windows --id 42 --rust"),
+            Ok(Action::Windows(WindowArgs {
+                id: Some(42),
+                rust: true,
+                ..
+            }))
+        ));
+        assert!(command("windows --rust --json").is_err());
+        assert!(command("run --rust").is_err());
+        assert!(command("preview --demo --window 42").is_err());
+        assert!(command("preview --demo --image x.png").is_err());
     }
 
     #[test]

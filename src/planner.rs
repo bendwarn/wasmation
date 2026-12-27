@@ -1,3 +1,4 @@
+use crate::selector::{TargetSpec, WindowSelector};
 use anyhow::{Context, Result, ensure};
 use wasmtime::{
     Config, Engine, Store, StoreLimits, StoreLimitsBuilder,
@@ -30,6 +31,7 @@ impl WasiView for State {
 pub struct Script {
     store: Store<State>,
     guest: ClickScript,
+    pub target: Option<WindowSelector>,
 }
 
 impl Runtime {
@@ -55,9 +57,30 @@ impl Runtime {
         );
         store.limiter(|state| &mut state.limits);
         store.set_fuel(5_000_000)?;
-        let guest = ClickScript::instantiate(&mut store, &component, &self.linker)
+        let instance = self
+            .linker
+            .instantiate(&mut store, &component)
+            .context("無法載入 WASM 元件")?;
+        let guest = ClickScript::new(&mut store, &instance)
             .context("WASM 與 click-script 的 WIT 介面不相容")?;
-        Ok(Script { store, guest })
+        // Legacy components only export planner. Reject malformed target
+        // exports instead of silently dropping their selection rules.
+        let target = if instance
+            .get_export_index(&mut store, None, "target")
+            .is_some()
+        {
+            TargetSpec::new(&mut store, &instance)?
+                .call_target(&mut store)
+                .context("無法讀取 target()")?
+                .validated()?
+        } else {
+            None
+        };
+        Ok(Script {
+            store,
+            guest,
+            target,
+        })
     }
 }
 

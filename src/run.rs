@@ -1,7 +1,7 @@
 //! One run owns one immutable script, one window and one cancellation flag.
 use crate::{
     compiler,
-    planner::{Point, Runtime},
+    planner::{Point, Runtime, Script},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -36,12 +36,14 @@ pub struct Window {
     pub id: u64,
     pub title: String,
     pub app: String,
+    pub bundle_id: Option<String>,
     pub bounds: [f64; 4],
 }
 #[cfg(feature = "desktop")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     Demo,
+    Script,
     Window(Window),
 }
 
@@ -68,6 +70,7 @@ pub struct Frame {
 
 #[derive(Clone)]
 pub struct Preview {
+    pub window: Option<Window>,
     pub frame: Frame,
     pub points: Vec<Point>,
     pub label: String,
@@ -75,7 +78,8 @@ pub struct Preview {
 
 impl Preview {
     pub fn matches(&self, other: &Self) -> bool {
-        self.label == other.label
+        self.window == other.window
+            && self.label == other.label
             && self.frame.width == other.frame.width
             && self.frame.height == other.frame.height
             && close(self.frame.anchor, other.frame.anchor)
@@ -92,6 +96,9 @@ fn close(a: Point, b: Point) -> bool {
 }
 
 pub trait DesktopDriver {
+    fn window(&self) -> Option<&Window> {
+        None
+    }
     fn locate(&mut self, label: &str) -> Result<Frame>;
     fn check_target(&mut self) -> Result<()>;
     fn click(&mut self, point: Point) -> Result<()>;
@@ -135,15 +142,14 @@ pub struct Job {
 }
 
 impl Job {
-    pub fn run(
+    pub fn prepare(
         &self,
         rt: &Runtime,
         cache: &Path,
-        driver: &mut dyn DesktopDriver,
         mut report: impl FnMut(Progress),
-    ) -> Result<()> {
+    ) -> Result<Script> {
         self.cancel.check()?;
-        let mut script = match &self.source {
+        let script = match &self.source {
             Source::Rust(source) => {
                 report(Progress::Status(
                     "準備 Rust 腳本，首次編譯可能需要幾分鐘".into(),
@@ -165,6 +171,20 @@ impl Job {
             Source::Component(bytes) => rt.load(bytes)?,
         };
         self.cancel.check()?;
+        Ok(script)
+    }
+
+    pub fn run_prepared(
+        &self,
+        mut script: Script,
+        driver: &mut dyn DesktopDriver,
+        mut report: impl FnMut(Progress),
+    ) -> Result<()> {
+        self.cancel.check()?;
+        let window = driver.window().cloned();
+        if let (Some(w), Some(rule)) = (&window, &script.target) {
+            ensure!(rule.matches(w), "指定視窗不符合腳本的 target()，已停止");
+        }
         let label = script.anchor()?;
         report(Progress::Status(format!("定位「{label}」")));
         let frame = driver.locate(&label)?;
@@ -172,6 +192,7 @@ impl Job {
         let points = script.plan(frame.anchor, frame.width, frame.height)?;
         validate(&points, frame.width, frame.height)?;
         let plan = Arc::new(Preview {
+            window,
             frame,
             points,
             label,

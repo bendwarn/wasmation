@@ -29,7 +29,8 @@ struct Workspace {
     source: Source,
     dirty: bool,
     windows: Vec<Window>,
-    selected: usize, // 0 is the simulated desktop
+    selected: Target,
+    query: String,
     listing: bool,
     show_settings: bool,
     task: Option<(Mode, Cancel)>,
@@ -48,7 +49,8 @@ impl Default for Workspace {
             source: Source::Rust(EXAMPLE.to_owned()),
             dirty: false,
             windows: Vec::new(),
-            selected: 0,
+            selected: Target::Demo,
+            query: String::new(),
             listing: false,
             show_settings: false,
             task: None,
@@ -96,31 +98,49 @@ impl Workspace {
         }
     }
 
-    fn select(&mut self, index: usize) {
-        if self.busy() || index > self.windows.len() {
+    fn select(&mut self, value: &str) {
+        if self.busy() {
             return;
         }
-        self.selected = index;
+        let (selected, message) = match value {
+            "demo" => (Target::Demo, "已切換至模擬視窗。"),
+            "script" => (
+                Target::Script,
+                "依 target() 選擇唯一相符的實際視窗。建議先預覽。",
+            ),
+            _ => {
+                let Some(window) = self
+                    .windows
+                    .iter()
+                    .find(|w| Some(w.id) == value.parse().ok())
+                else {
+                    return;
+                };
+                (
+                    Target::Window(window.clone()),
+                    "已選定實際視窗，建議先預覽並確認縮放比例。",
+                )
+            }
+        };
+        self.selected = selected;
         self.invalidate();
-        self.notify(
-            if index == 0 {
-                "已切換至模擬視窗。"
-            } else {
-                "已選定實際視窗，建議先預覽並確認縮放比例。"
-            },
-            false,
-        );
+        self.notify(message, false);
+    }
+
+    fn search(&mut self, query: String) {
+        if let Target::Window(w) = &self.selected
+            && w.search_score(&query).is_none()
+        {
+            self.select("demo");
+        }
+        self.query = query;
     }
 
     fn begin(&mut self, mode: Mode) -> Option<Command> {
         if self.busy() {
             return None;
         }
-        let target = if self.selected == 0 {
-            Target::Demo
-        } else {
-            Target::Window(self.windows.get(self.selected - 1)?.clone())
-        };
+        let target = self.selected.clone();
         // Changes after a preview must never silently authorize a different plan.
         let mode = if self.review_required {
             Mode::Preview
@@ -159,15 +179,12 @@ impl Workspace {
                 self.show_settings = result.is_err();
                 match result {
                     Ok(windows) => {
-                        let keep = self
-                            .selected
-                            .checked_sub(1)
-                            .and_then(|i| self.windows.get(i))
-                            .and_then(|w| windows.iter().position(|other| other == w));
-                        if self.selected != 0 && keep.is_none() {
+                        if let Target::Window(old) = &self.selected
+                            && !windows.contains(old)
+                        {
                             self.invalidate();
+                            self.selected = Target::Demo;
                         }
-                        self.selected = keep.map_or(0, |i| i + 1);
                         self.windows = windows;
                         self.notify(
                             format!("找到 {} 個視窗。請從上方選擇目標。", self.windows.len()),
@@ -175,7 +192,7 @@ impl Workspace {
                         );
                     }
                     Err(e) => {
-                        self.selected = 0;
+                        self.selected = Target::Demo;
                         self.windows.clear();
                         self.invalidate();
                         self.notify(format!("{e:#}"), true);
@@ -189,7 +206,7 @@ impl Workspace {
                 self.notify(
                     if matches!(self.task, Some((Mode::Preview, _))) {
                         "正在更新預覽…"
-                    } else if self.selected == 0 {
+                    } else if self.selected == Target::Demo {
                         "模擬執行中…"
                     } else {
                         "正在操作指定視窗…"
@@ -212,7 +229,7 @@ impl Workspace {
                     Ok(()) if mode == Mode::Preview => {
                         self.notify(format!("預覽完成，共 {count} 個點，未送出點擊。"), false)
                     }
-                    Ok(()) if self.selected == 0 => {
+                    Ok(()) if self.selected == Target::Demo => {
                         self.notify(format!("模擬完成，共 {n} 個點，未操作實際視窗。"), false)
                     }
                     Ok(()) => self.notify(format!("執行完畢，已確認 {n} 個點。"), false),
@@ -332,7 +349,18 @@ fn App() -> Element {
 
     let ws = state.read();
     let busy = ws.busy();
-    let demo = ws.selected == 0;
+    let demo = ws.selected == Target::Demo;
+    let selection = match &ws.selected {
+        Target::Demo => "demo".to_string(),
+        Target::Script => "script".to_string(),
+        Target::Window(w) => w.id.to_string(),
+    };
+    let mut matches = ws
+        .windows
+        .iter()
+        .filter_map(|w| Some((w.search_score(&ws.query)?, w)))
+        .collect::<Vec<_>>();
+    matches.sort_by_key(|(score, _)| *score);
     let binary = matches!(ws.source, Source::Component(_));
     let count = ws.preview.as_ref().map_or(0, |p| p.points.len());
     let progress = (100 * ws.completed).checked_div(count).unwrap_or_default();
@@ -352,11 +380,16 @@ fn App() -> Element {
                     "Automation"
                 }
                 div { class:"targets",
-                    select { "aria-label":"目標視窗", disabled:busy, value:"{ws.selected}",
-                        onchange:move|e|if let Ok(i)=e.value().parse(){state.write().select(i);},
-                        option { value:"0", "模擬視窗" }
-                        for (i,w) in ws.windows.iter().enumerate() {
-                            option { value:"{i+1}", "{w.app} · {w.title} (#{w.id})" }
+                    if !ws.windows.is_empty() {
+                        input { r#type:"search", "aria-label":"搜尋視窗", placeholder:"搜尋視窗", disabled:busy,
+                            value:"{ws.query}", oninput:move |e|state.write().search(e.value()) }
+                    }
+                    select { "aria-label":"目標視窗", disabled:busy, value:"{selection}",
+                        onchange:move|e|state.write().select(&e.value()),
+                        option { value:"demo", "模擬視窗" }
+                        option { value:"script", "依腳本選窗 · 實際視窗" }
+                        for (_,w) in matches {
+                            option { key:"{w.id}", value:"{w.id}", "{w.app} · {w.title} (#{w.id})" }
                         }
                     }
                     button { disabled:busy, title:"檢查權限並列出視窗", onclick:move |_|list.call(false), "重新整理" }
@@ -423,6 +456,9 @@ fn App() -> Element {
                     }
                     div { class:"details",
                         if let Some(p)=ws.preview.as_deref(){
+                            if let Some(w) = &p.window {
+                                div { class:"target-label", "{w.app} · {w.title} (#{w.id})" }
+                            }
                             div { class:"facts", strong {"定位「{p.label}」"}
                                 span {"{p.frame.width} × {p.frame.height} px"}
                             }
@@ -436,9 +472,13 @@ fn App() -> Element {
                         } else if demo {
                             strong {"模擬環境"}
                             p {"此畫面提供「武器」定位文字。執行時只會標示點位，不會移動游標或點擊其他 App。"}
+                        } else if let Target::Window(w) = &ws.selected {
+                            strong {"可複製到 Rust 腳本的視窗條件"}
+                            pre { class:"target-code", {w.rust_target()} }
+                            p {"標題可縮短成固定片段。選「依腳本選窗」後按預覽檢查。"}
                         } else {
-                            strong {"尚未擷取視窗"}
-                            p {"按「預覽」載入指定視窗並標示點位。確認後可用「執行點擊」操作視窗。"}
+                            strong {"依腳本選擇實際視窗"}
+                            p {"按「預覽」檢查 target()。只有一個符合條件的視窗時才能執行。若要產生條件，按「重新整理」後選擇實際視窗。"}
                         }
                     }
                 }
@@ -525,6 +565,7 @@ mod tests {
 
     fn plan() -> Event {
         Event::Update(Progress::Plan(Arc::new(Preview {
+            window: None,
             frame: Demo.locate("武器").unwrap(),
             points: vec![Point { x: 240., y: 445. }],
             label: "武器".into(),
@@ -554,6 +595,21 @@ mod tests {
     }
 
     #[test]
+    fn script_selection_is_explicit_and_distinct_from_search() {
+        let mut ws = Workspace::default();
+        ws.search("brv".into());
+        assert_eq!(ws.selected, Target::Demo);
+        ws.select("script");
+        assert!(matches!(
+            ws.begin(Mode::Preview),
+            Some(Command::Run {
+                target: Target::Script,
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn refresh_preserves_window_identity_and_never_falls_back_to_another_app() {
         let mut ws = Workspace::default();
         let old = Window {
@@ -561,6 +617,7 @@ mod tests {
             id: 42,
             title: "first".into(),
             app: "Example".into(),
+            bundle_id: None,
             bounds: [0., 0., 800., 600.],
         };
         let other = Window {
@@ -568,15 +625,15 @@ mod tests {
             ..old.clone()
         };
         ws.receive(Event::Windows(Ok(vec![old.clone()])));
-        ws.select(1);
+        ws.select("42");
         ws.begin(Mode::Preview);
         ws.receive(plan());
         ws.receive(Event::Finished(Ok(())));
         ws.receive(Event::Windows(Ok(vec![other.clone(), old.clone()])));
-        assert_eq!(ws.selected, 2);
+        assert_eq!(ws.selected, Target::Window(old));
         assert!(ws.preview.is_some());
         ws.receive(Event::Windows(Ok(vec![other])));
-        assert_eq!(ws.selected, 0);
+        assert_eq!(ws.selected, Target::Demo);
         assert!(ws.preview.is_none());
         assert!(ws.review_required);
     }
