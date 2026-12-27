@@ -1,0 +1,15 @@
+package automation:desktop@0.1.0;
+
+interface planner {
+    record point {
+        x: f64,
+        y: f64,
+    }
+
+    anchor-text: func() -> string;
+    plan: func(anchor: point, width: u32, height: u32) -> result<list<point>, string>;
+}
+
+world click-script {
+    export planner;
+}

@@ -2,7 +2,7 @@
 
 **使用者寫好一份 `.rs`，選定視窗，按一次「執行」就能開始操作。** Dioxus Desktop 負責介面，Rust 宿主在需要時呼叫 Cargo 編譯腳本，再用 Wasmtime 執行元件，最後透過內嵌的 Cua Driver 操作指定視窗。更新腳本不用重編桌面 App，通常也不用重新向 macOS 授權。
 
-這是第一版的設計提案。先在 macOS 上驗證 Brave 的 6 × 3 格武器欄，沿用 [Swift 腳本](script/click_beast_grid.swift) 的辨識規則作為比對基準。Dioxus 與 Cua 的整合尚未編譯，也還沒驗證 Brave 是否接受背景點擊。
+第一版已在 macOS 編譯並打包。Dioxus 模擬視窗和兩張既有截圖都已驗證 6 × 3 格武器欄規則，沿用 [Swift 腳本](script/click_beast_grid.swift) 的量測值。實際視窗的授權、擷取和 Brave 背景點擊仍待驗證。建置和操作方式見 [README](README.md)。
 
 ## 使用者故事｜從寫好 Rust 到第一次點擊
 
@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 執行 | 準備腳本 → 編譯或重用元件 → 定位視窗 → 執行中 | 所有檢查通過就送出第一個點擊，無須先按預覽或再次確認。 |
 | 預覽 | 走相同的編譯與定位流程，最後顯示帶編號的截圖 | 可以讀取視窗，點擊次數固定為零。 |
-| 停止 | 顯示已取消及已送出的點擊數 | 丟棄晚到的編譯或計算結果，停止派送後續操作。已送出的事件無法撤回。 |
+| 停止 | 顯示已停止及已確認的點擊數 | 丟棄晚到的編譯或計算結果，停止派送後續操作。已送出的事件無法撤回。 |
 
 ### 循序圖｜誰在什麼時候做事
 
@@ -29,7 +29,7 @@ sequenceDiagram
     participant B as Brave
     U->>UI: 選定視窗，按執行或預覽
     UI->>H: 程式碼快照、模式、PID 與視窗 ID
-    H->>H: 建立任務，檢查授權及快取
+    H->>H: 建立任務，檢查腳本快取
     alt 首次執行或建置輸入有變
         H-->>UI: 編譯中
         H->>C: 套用腳本範本，建置 wasm32-wasip2
@@ -40,7 +40,7 @@ sequenceDiagram
     H->>W: 驗證 WIT，建立本次實例
     H->>W: anchor-text()
     W-->>H: 武器
-    H->>D: 讀取指定視窗
+    H->>D: 檢查授權並讀取指定視窗
     D-->>H: 無障礙樹與截圖
     H->>H: 找出文字中心，必要時用 Vision
     H->>W: plan(定位點, 寬, 高)
@@ -63,9 +63,9 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     Start(["按執行或預覽"]) --> Bind["固定程式碼、模式與目標視窗"]
-    Bind --> Access{"所需權限足夠？"}
-    Access -->|否| Grant["顯示缺少的權限，結束本次任務"]
-    Access -->|是| Cached{"有相符的 WASM 快取？"}
+    Bind --> Source{"腳本格式？"}
+    Source -->|WASM| Load
+    Source -->|Rust| Cached{"有相符的 WASM 快取？"}
     Cached -->|有| Load["Wasmtime 載入並檢查介面"]
     Cached -->|無| Build["用 Cargo 編譯腳本"]
     Build --> Built{"成功取得本次元件？"}
@@ -73,12 +73,16 @@ flowchart TD
     Built -->|是| Load
     Load --> Ready{"元件與 WIT 相容？"}
     Ready -->|否| Halt["停止並顯示原因，零點擊"]
-    Ready -->|是| Observe["擷取指定視窗，定位文字並計算點位"]
+    Ready -->|是| Access{"指定視窗與權限有效？"}
+    Access -->|否| Halt
+    Access -->|是| Observe["擷取指定視窗，定位文字並計算點位"]
     Observe --> Valid{"定位與點位有效？"}
     Valid -->|否| Halt
     Valid -->|是| Mode{"本次模式？"}
     Mode -->|預覽| Preview(["顯示編號，零點擊"])
-    Mode -->|執行| Guard{"目標仍有效且未取消？"}
+    Mode -->|執行| Compare{"已有預覽且點位改變？"}
+    Compare -->|是| Preview
+    Compare -->|否| Guard{"目標仍有效且未取消？"}
     Guard -->|否| Stop(["停止，不再派送"])
     Guard -->|是| Click["Cua 送出下一個點擊"]
     Click --> Result{"已確認操作生效？"}
@@ -88,7 +92,7 @@ flowchart TD
     More -->|無| Done(["完成"])
 ```
 
-停止指令在所有階段都有效。宿主以任務 ID 過濾晚到的回覆，送出每次點擊前再檢查取消狀態。若目標程式未提供可靠的成功訊號，先定義該腳本的畫面驗證條件，避免把「已送出」直接算成「已完成」。
+背景執行緒一次處理一個任務，收到結束事件前無法開始下一次。停止按鈕直接設定該任務的取消旗標。編譯中可以停止 Cargo，已進行的原生呼叫則需等待返回。每次點擊前會再次檢查取消旗標。若 Cua 回報無法驗證，宿主最多讀取兩次畫面，檢查點擊區域是否變化。動畫也會造成變化，這項判斷仍需在實際應用程式校準。
 
 ### 從單一 `.rs` 產生可載入的元件
 
@@ -104,13 +108,19 @@ pub fn anchor_text() -> String {
     "武器".to_owned()
 }
 
-pub fn plan(anchor: Point, width: u32, height: u32) -> Result<Vec<Point>, String> {
+pub fn plan(
+    anchor: Point,
+    width: u32,
+    height: u32,
+) -> Result<Vec<Point>, String> {
     let mut points = Vec::with_capacity(18);
     for row in 0..3 {
         for col in 0..6 {
             let x = anchor.x - 60.0 + f64::from(col) * 249.0;
             let y = anchor.y + 245.0 + f64::from(row) * 249.0;
-            if !(0.0..f64::from(width)).contains(&x) || !(0.0..f64::from(height)).contains(&y) {
+            if !(0.0..f64::from(width)).contains(&x)
+                || !(0.0..f64::from(height)).contains(&y)
+            {
                 return Err("超出視窗".into());
             }
             points.push(Point { x, y });
@@ -132,7 +142,7 @@ cargo build --locked --lib --target wasm32-wasip2 --message-format=json
 
 - **首次建置**需有 Rust、Cargo、`wasm32-wasip2` 標準函式庫及範本依賴。缺少目標時，顯示 `rustup target add wasm32-wasip2` 的安裝提示。若直接載入相容的 `.wasm`，略過 Cargo。
 - **建置成功**須同時核對退出狀態及 [Cargo JSON 訊息][cargo-json]。只讀取本次目標套件的 `compiler-artifact` 內的 `.wasm`。失敗時顯示 `compiler-message` 和工具錯誤，不從輸出目錄撿舊檔。
-- **重複執行**以原始碼、範本、WIT、鎖定依賴、Rust 工具鏈、目標與建置選項辨識版本。命中快取可跳過 Cargo。每次仍建立新的 Store 與實例，重新取得視窗狀態並計算點位，避免沿用過期座標。
+- **重複執行**以原始碼、範本、WIT、鎖定依賴、Rust 工具鏈、目標與建置選項辨識版本。命中快取可跳過 Cargo 建置，仍會讀取工具鏈版本。每次仍建立新的 Store 與實例，重新取得視窗狀態並計算點位，避免沿用過期座標。
 - **編譯與執行分開管理。** Cargo 的[建置腳本][cargo-scripts]和[程序巨集][rust-macros]會在宿主上執行。第一版只編譯自有原始碼與信任的範本依賴。Wasmtime 的限制從載入元件才開始適用。
 
 ## 架構與分工
@@ -171,20 +181,21 @@ flowchart TD
 
 ## Rust 如何嵌入 Cua Driver
 
-桌面操作使用 [`cua-driver-sdk`][cua-manifest]。這個 crate 在查核的版本設有 `publish = false`，和管理沙箱的 [`cua-sdk`][cua-sandbox] 用途不同。建議在桌面程式的 `Cargo.toml` 指定 Git 提交版本，並提交 `Cargo.lock`。以下只列出 Cua 依賴。
+桌面操作使用 [`cua-driver-sdk`][cua-manifest]。這個 crate 在查核的版本設有 `publish = false`，和管理沙箱的 [`cua-sdk`][cua-sandbox] 用途不同。桌面程式的 [Cargo.toml](Cargo.toml) 已固定 SDK 和契約套件的同一個 Git 提交版本，並保留 `Cargo.lock`。
 
 ```toml
-[dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
+cua-driver-contract = { git = "https://github.com/trycua/cua.git", rev = "0ed7da29a625d5231db674ac6f50aa54cd417ef0" }
 cua-driver-sdk = { git = "https://github.com/trycua/cua.git", rev = "0ed7da29a625d5231db674ac6f50aa54cd417ef0" }
 ```
 
-1. **啟動時**檢查系統授權。使用 [`CuaDriver::create(None)`][cua-create] 在宿主程序內建立 Driver，讓任務共用同一個實例。
+1. **首次列出視窗時**檢查系統授權。通過後使用 [`CuaDriver::create(None)`][cua-create] 在宿主程序內建立 Driver，讓任務共用同一個實例。
 2. **執行時**由轉接層呼叫 [`list_windows`、`get_window_state` 和 `click`][cua-methods]。宿主持有程序 ID、視窗 ID 與快照，腳本只處理自己的計算資料。
 3. **離開時**停止接收新任務，取消剩餘操作，等待進行中的呼叫結束，再呼叫 [`shutdown().await`][cua-shutdown]。
 
 ### 建置前檢查
 
-- 上游在此提交[指定 Rust 1.97.1][cua-toolchain]。目前本機為 Rust 1.96.0，尚未確認能否編譯該版本。升級 Cua 時要重新核對工具鏈、API 和驗收案例。
+- 上游在此提交[指定 Rust 1.97.1][cua-toolchain]。目前已在本機用 Rust 1.96.0 成功編譯這個提交版本。升級 Cua 時要重新核對工具鏈、API 和驗收案例。
 - 本機的 `/opt/homebrew/bin/dx` 指向 Deno。若使用 Dioxus CLI，先用 `command -v dx` 和 `dx --version` 確認實際執行的是哪一套工具。
 
 ## macOS 權限與腳本更新
@@ -230,18 +241,18 @@ world click-script {
 2. **取得定位點。** 腳本的 `anchor-text()` 回傳「武器」。先檢查視窗是否有能穩定定位的無障礙元素。若畫面只公開整塊畫布，就用 Vision 在截圖上找文字。沿用 Swift 規則，取包含「武器」且位置最上方的文字中心。
 3. **計算 18 格。** 令定位點為 `(ax, ay)`。第 `r` 列、第 `c` 欄的中心為 `(ax - 60 + 249 × c, ay + 245 + 249 × r)`。列從 0 到 2，欄從 0 到 5，每列由左到右，再往下一列。這些數值只適用於已校準的畫面比例。
 4. **驗證計畫。** 確認本案例有 18 個不重複的有限座標，且全部落在截圖內。若選擇預覽，Dioxus 在同一張截圖上標出 1 到 18，然後結束。
-5. **執行並允許中止。** 直接執行使用本次新算出的點位。從預覽頁執行時也會重新定位，若腳本版本、目標、縮放或計畫和預覽不一致，就停止並更新預覽。每次點擊前檢查取消狀態和目標視窗。
+5. **執行並允許中止。** 直接執行使用本次新算出的點位。從預覽頁執行時也會重新定位，修改腳本或更換視窗會要求更新預覽。截圖尺寸、定位文字、點位數量改變，或定位點及任一點的任一軸偏差超過 1 像素時，停止並更新預覽。即使點位相同也不保證縮放或內容沒有改變。每次點擊前檢查取消狀態和目標視窗。
 
 **座標只轉換一次。** 現有 Swift 程式把截圖像素換成螢幕座標後交給 `CGEvent`。Cua 的[指定視窗點擊][cua-click]直接使用該視窗截圖的像素，不再加上螢幕原點。預覽圖縮放只影響畫面上的標記位置。
 
 ### 驗收條件
 
-已在隔離的測試目錄以 Rust 1.96.0、`wit-bindgen` 0.46 和 Wasmtime 39 驗證範例。Cargo 成功產生 `weapon_grid.wasm`，宿主呼叫 `anchor-text` 取得「武器」，並核對 `plan` 回傳的全部 18 點。預覽記錄 0 次操作，模擬執行記錄 18 次，越界輸入回傳錯誤。測試採用固定定位點和記錄用的假驅動程式，沒有擷取或點擊真實視窗。
+已以 Rust 1.96.0、`wit-bindgen` 0.46 和 Wasmtime 39 執行 [Rust 到 WASM 的整合測試](src/run/tests.rs)，並實測打包版的預覽和模擬執行。範例元件 `automation_script.wasm` 回傳全部 18 點，預覽為 0 次點擊，模擬執行完成 18 點。兩張本機圖片透過 `--preview` 辨識後各算出 18 點。下表也列出待在真實視窗驗證的項目。
 
 | 測試 | 通過條件 |
 | --- | --- |
 | 腳本計算 | 輸入定位點 `(300, 200)`、尺寸 `2880 × 1800`，應回傳 18 點。第 1、6、7、18 點依序為 `(240, 445)`、`(1485, 445)`、`(240, 694)`、`(1485, 943)`。 |
-| 既有截圖 | 用 [weapon-latest.png](img/weapon-latest.png) 和 [beast-latest.png](img/beast-latest.png) 測試 Vision。對同一定位點，比對腳本與 Swift 的 `inferGrid` 在轉換成螢幕座標前的結果。 |
+| 既有截圖 | 用本機的 `img/weapon-latest.png` 和 `img/beast-latest.png` 測試 Vision。對同一定位點，比對腳本與 Swift 的 `inferGrid` 在轉換成螢幕座標前的結果。 |
 | 更新腳本 | 在不重編 App 的情況下替換相容元件，下一次預覽應反映新規則。若在預覽後換版，舊預覽失效，不送出點擊。 |
 | 錯誤與取消 | 找不到文字、尺寸不相容、點位越界、WIT 不相容或計算超限時，顯示原因並維持零點擊。中途取消或視窗失效時，停止後續操作。 |
 | 背景點擊 | 保持另一個 App 在前景，在可還原的測試畫面確認目標格狀態改變，游標與前景皆未改變。若背景操作被拒絕，停止並說明原因，不自動改用前景。 |
