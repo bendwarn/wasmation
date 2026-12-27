@@ -123,6 +123,23 @@ open dist/Rustomation.app
 
 這版使用新的 Bundle ID `dev.bendwarn.rustomation`。即使已授權舊版，也請核對這兩項。只改腳本可沿用宿主的權限。打包腳本預設使用 ad hoc 簽章，可設定 `CODESIGN_IDENTITY` 指定簽章身分。重編或改簽 App 後可能需要重新授權。
 
+### 開關已開啟但 App 仍顯示操作中止
+
+先看 App 底部的錯誤訊息。若「重新檢查」後兩項都打勾，請依選窗或定位錯誤排查，保留現有授權。CLI 與桌面 App 使用的授權身分可能不同。
+
+若系統開關已開、重新啟動後 App 仍回報缺少權限，尤其是重新打包後，舊授權可能只符合先前版本的簽章。打包腳本會比對舊版的[程式碼身分要求](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)，不相符時會提醒，不會修改系統授權。
+
+1. 儲存腳本並退出 Rustomation。在有問題的設定頁中選取舊的 Rustomation.app，按「−」移除。也可以用 [Apple 的 tccutil](https://developer.apple.com/documentation/xcode/resetting-access-to-protected-resources-in-macos) 重設下方對應的單一權限。只執行需要重設的那行。
+2. 在該頁按「＋」加入目前的 `dist/Rustomation.app` 並開啟。兩項都缺少就分別加入兩頁。
+3. 重新啟動同一份 App，按「重新檢查」確認打勾，再按「預覽」。預覽不會送出點擊。
+
+```sh
+# 輔助使用
+tccutil reset Accessibility dev.bendwarn.rustomation
+# 螢幕錄製
+tccutil reset ScreenCapture dev.bendwarn.rustomation
+```
+
 ### 核對與點擊格子
 
 1. 在 Brave 顯示「神姬計劃X」的背包格子頁，保持「武器」標籤可見。保留「依腳本選窗 · target()」，或按「重新整理」指定目標視窗。

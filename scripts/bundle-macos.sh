@@ -7,6 +7,13 @@ cd "$(dirname "$0")/.."
 app="$PWD/dist/Rustomation.app"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 cargo build --locked
+
+# Check the same identity requirement as the previous installation. In
+# particular, the Bundle ID can stay unchanged while an ad hoc CDHash changes.
+previous_requirement=''
+if [ -d "$app" ]; then
+    previous_requirement=$(codesign -d -r- "$app" 2>&1 | sed -n 's/^.*designated => //p')
+fi
 mkdir -p "$app/Contents/MacOS"
 install -m 755 "$CARGO_TARGET_DIR/debug/rustomation" "$app/Contents/MacOS/Rustomation"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -30,4 +37,8 @@ PLIST
 plutil -lint "$app/Contents/Info.plist"
 codesign --force --sign "${CODESIGN_IDENTITY:--}" "$app"
 codesign --verify --strict "$app"
+if [ -n "$previous_requirement" ] && ! codesign --verify -R="$previous_requirement" "$app" >/dev/null 2>&1; then
+    printf '%s\n' 'Rustomation 的簽章身分已變更。即使開關顯示已開啟，macOS 仍可能拒絕舊授權。' \
+        '請在 App 按「重新檢查」。若仍缺少權限，請參閱 README 的「開關已開啟但 App 仍顯示操作中止」。' >&2
+fi
 printf '%s\n' "$app"
