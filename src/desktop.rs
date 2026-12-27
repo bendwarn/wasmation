@@ -1,4 +1,6 @@
 //! Native calls stay here; no SDK objects cross the WIT or UI boundary.
+mod background;
+
 use crate::{
     permissions::Access,
     planner::Point,
@@ -49,6 +51,7 @@ impl Desktop {
             .into_iter()
             .filter(|w| {
                 w.is_on_screen
+                    && w.on_current_space != Some(false)
                     && w.minimized != Some(true)
                     && w.kind.is_none()
                     && w.layer.unwrap_or(0) == 0
@@ -85,6 +88,7 @@ impl Desktop {
             desktop: self,
             window,
             last: None,
+            _activity: (mode == Mode::Execute).then(background::Activity::begin),
         }
     }
 }
@@ -100,6 +104,7 @@ pub struct LiveWindow<'a> {
     desktop: &'a Desktop,
     window: &'a Window,
     last: Option<image::RgbImage>,
+    _activity: Option<background::Activity>,
 }
 
 impl LiveWindow<'_> {
@@ -159,6 +164,10 @@ impl DesktopDriver for LiveWindow<'_> {
     fn window(&self) -> Option<&Window> {
         Some(self.window)
     }
+    fn user_input_active(&self) -> bool {
+        background::user_input_active()
+    }
+
     fn check_target(&mut self) -> Result<()> {
         Access::live(self.mode).check(Access::current())?;
         let windows = self.desktop.windows(Some(self.window.pid))?;
@@ -200,6 +209,7 @@ impl DesktopDriver for LiveWindow<'_> {
         ensure!(self.mode == Mode::Execute, "預覽模式不可點擊");
         Access::live(Mode::Execute).check(Access::current())?;
         let before = self.last.as_ref().context("缺少初始快照")?;
+        let front = background::front_pid();
         let result = self
             .desktop
             .rt
@@ -213,6 +223,7 @@ impl DesktopDriver for LiveWindow<'_> {
             ),
             ActionEffect::Confirmed | ActionEffect::Unverifiable => {}
         }
+        background::check_delivery(result.route, result.delivery.as_ref().map(|d| d.mode))?;
         // Pixel input frequently has no accessibility acknowledgement. Observe
         // the clicked area instead of blindly replaying an uncertain event.
         for delay in [180, 320] {
@@ -223,6 +234,7 @@ impl DesktopDriver for LiveWindow<'_> {
                 before.dimensions() == after.dimensions(),
                 "視窗解析度已改變"
             );
+            background::check_focus(self.window.pid, front, background::front_pid())?;
             if result.effect == ActionEffect::Confirmed || changed(before, &after, point) {
                 self.last = Some(after);
                 return Ok(());

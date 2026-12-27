@@ -30,8 +30,9 @@ cua-driver-sdk = { git = "https://github.com/trycua/cua.git", rev = "0ed7da29a62
 cua-driver-contract = { git = "https://github.com/trycua/cua.git", rev = "0ed7da29a625d5231db674ac6f50aa54cd417ef0" }
 
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSRunningApplication", "libc"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSRunningApplication", "NSWorkspace", "libc"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSError", "NSProcessInfo", "NSString"] }
 objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNObservation", "VNRequest", "VNRecognizeTextRequest", "VNRequestHandler", "objc2-core-foundation"] }
 
 [profile.dev]

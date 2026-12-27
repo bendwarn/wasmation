@@ -66,6 +66,12 @@ pub struct Frame {
     pub image: Option<String>,
 }
 
+impl Frame {
+    fn aligned(&self, other: &Self) -> bool {
+        self.width == other.width && self.height == other.height && close(self.anchor, other.anchor)
+    }
+}
+
 #[derive(Clone)]
 pub struct Preview {
     pub window: Option<Window>,
@@ -78,9 +84,7 @@ impl Preview {
     pub fn matches(&self, other: &Self) -> bool {
         self.window == other.window
             && self.label == other.label
-            && self.frame.width == other.frame.width
-            && self.frame.height == other.frame.height
-            && close(self.frame.anchor, other.frame.anchor)
+            && self.frame.aligned(&other.frame)
             && self.points.len() == other.points.len()
             && self
                 .points
@@ -98,6 +102,9 @@ pub trait DesktopDriver {
         None
     }
     fn locate(&mut self, label: &str) -> Result<Frame>;
+    fn user_input_active(&self) -> bool {
+        false
+    }
     fn check_target(&mut self) -> Result<()>;
     fn click(&mut self, point: Point) -> Result<()>;
 }
@@ -105,6 +112,7 @@ pub trait DesktopDriver {
 pub enum Progress {
     Status(String),
     Plan(Arc<Preview>),
+    Dispatching,
     Clicked(usize),
 }
 
@@ -194,16 +202,54 @@ impl Job {
             return Ok(());
         }
         ensure!(!changed, "定位或點位已變更，已更新預覽，未送出操作");
+        report(Progress::Dispatching);
         for (index, &point) in plan.points.iter().enumerate() {
-            self.cancel.check()?;
-            driver.check_target()?;
-            self.cancel.check()?;
+            self.await_input_gap(&plan, driver, report)?;
             driver
                 .click(point)
                 .with_context(|| format!("第 {} 點未能確認，已停止，不會重試", index + 1))?;
             report(Progress::Clicked(index + 1));
         }
         Ok(())
+    }
+
+    // A pause gives the user time to change tabs or scroll the content. Do
+    // not send a queued point until both the window and anchor still match.
+    fn await_input_gap(
+        &self,
+        plan: &Preview,
+        driver: &mut dyn DesktopDriver,
+        report: &mut impl FnMut(Progress),
+    ) -> Result<()> {
+        let mut waiting = false;
+        loop {
+            self.cancel.check()?;
+            if driver.user_input_active() {
+                if !waiting {
+                    report(Progress::Status(
+                        "背景執行中，等候鍵盤與滑鼠操作暫停…".into(),
+                    ));
+                    waiting = true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
+            if waiting {
+                let fresh = driver.locate(&plan.label)?;
+                ensure!(
+                    plan.frame.aligned(&fresh),
+                    "等待期間畫面定位已變更，請重新預覽"
+                );
+            }
+            driver.check_target()?;
+            self.cancel.check()?;
+            if !driver.user_input_active() {
+                if waiting {
+                    report(Progress::Status("已重新核對視窗，繼續背景執行。".into()));
+                }
+                return self.cancel.check();
+            }
+        }
     }
 }
 

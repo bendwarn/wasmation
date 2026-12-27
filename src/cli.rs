@@ -69,7 +69,7 @@ enum Action {
         #[arg(long, value_name = "ID")]
         window: Option<u64>,
     },
-    /// 實際點擊腳本 target() 唯一相符的視窗或指定的 --window
+    /// 在背景點擊腳本 target() 唯一相符的視窗或指定的 --window
     Run(RunArgs),
     #[cfg(feature = "desktop")]
     /// 開啟 Dioxus 桌面介面
@@ -429,6 +429,7 @@ fn execute(
     job.run_prepared(prepared, driver, |event| match event {
         Progress::Status(s) => eprintln!("{s}"),
         Progress::Plan(p) => plan = Some(p),
+        Progress::Dispatching => eprintln!("背景執行中，按 Ctrl+C 可停止"),
         Progress::Clicked(n) => {
             completed = n;
             if !json {

@@ -68,8 +68,18 @@ impl Worker {
         let rt = self.runtime.as_ref().unwrap();
         let cache = cache_dir()?;
         let report = |progress| {
+            let starting = matches!(progress, Progress::Dispatching);
             if events.send(Event::Update(progress)).is_err() {
                 job.cancel.request();
+            } else if starting {
+                // Leave time for the Dock animation and key-window transition
+                // before the first input check. Never block the UI thread.
+                for _ in 0..9 {
+                    if job.cancel.requested() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
             }
         };
         let prepared = job.prepare(rt, &cache, report)?;

@@ -19,6 +19,9 @@ struct Recorder {
     sent: Vec<Point>,
     invalid_after: Option<usize>,
     uncertain: bool,
+    busy_samples: std::cell::Cell<usize>,
+    moved: bool,
+    locations: usize,
 }
 
 impl DesktopDriver for Recorder {
@@ -28,7 +31,18 @@ impl DesktopDriver for Recorder {
 
     fn locate(&mut self, label: &str) -> Result<Frame> {
         ensure!(label == "武器", "unexpected label");
-        Ok(test_frame())
+        self.locations += 1;
+        let mut frame = test_frame();
+        if self.moved {
+            frame.anchor.x += 5.;
+        }
+        Ok(frame)
+    }
+
+    fn user_input_active(&self) -> bool {
+        let samples = self.busy_samples.get();
+        self.busy_samples.set(samples.saturating_sub(1));
+        samples != 0
     }
 
     fn check_target(&mut self) -> Result<()> {
@@ -77,8 +91,10 @@ fn preview_and_stale_target_never_click() {
     let mut job = sample_job();
     let mut driver = Recorder::default();
     job.mode = Mode::Preview;
-    job.dispatch(two_points(), &mut driver, &mut |_| {})
-        .unwrap();
+    job.dispatch(two_points(), &mut driver, &mut |event| {
+        assert!(!matches!(event, Progress::Dispatching))
+    })
+    .unwrap();
     job.prior = Some(two_points());
     job.mode = Mode::Execute;
     let mut moved = two_points();
@@ -86,6 +102,7 @@ fn preview_and_stale_target_never_click() {
     let mut refreshed = false;
     assert!(
         job.dispatch(moved, &mut driver, &mut |event| {
+            assert!(!matches!(event, Progress::Dispatching));
             if let Progress::Plan(_) = event {
                 refreshed = true;
             }
@@ -235,5 +252,55 @@ fn preview_cannot_move_to_another_window_with_identical_pixels() {
     job.prior = Some(before);
     let mut driver = Recorder::default();
     assert!(job.dispatch(after, &mut driver, &mut |_| {}).is_err());
+    assert!(driver.sent.is_empty());
+}
+
+#[test]
+fn input_pauses_the_next_point_and_rechecks_the_anchor_before_resuming() {
+    for moved in [false, true] {
+        let mut driver = Recorder {
+            busy_samples: 1.into(),
+            moved,
+            ..Default::default()
+        };
+        let mut events = vec![];
+        let outcome = sample_job().dispatch(two_points(), &mut driver, &mut |event| {
+            events.push(match event {
+                Progress::Plan(_) => "plan",
+                Progress::Dispatching => "start",
+                Progress::Status(_) => "status",
+                Progress::Clicked(_) => "click",
+            });
+        });
+        assert_eq!(driver.locations, 1);
+        if moved {
+            assert!(outcome.is_err());
+            assert!(driver.sent.is_empty());
+            assert_eq!(events, ["plan", "start", "status"]);
+        } else {
+            outcome.unwrap();
+            assert_eq!(driver.sent.len(), 2);
+            assert_eq!(
+                events,
+                ["plan", "start", "status", "status", "click", "click"]
+            );
+        }
+    }
+}
+
+#[test]
+fn cancellation_during_manual_input_prevents_relocating_or_clicking() {
+    let job = sample_job();
+    let mut driver = Recorder {
+        busy_samples: 2.into(),
+        ..Default::default()
+    };
+    let result = job.dispatch(two_points(), &mut driver, &mut |event| {
+        if matches!(event, Progress::Status(_)) {
+            job.cancel.request();
+        }
+    });
+    assert!(result.is_err());
+    assert_eq!(driver.locations, 0);
     assert!(driver.sent.is_empty());
 }

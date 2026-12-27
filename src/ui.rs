@@ -5,6 +5,8 @@ use crate::{
     run::{Cancel, Job, Mode, Preview, Progress, Source, Target, Window},
     worker::{self, Command, Event},
 };
+#[cfg(target_os = "macos")]
+use dioxus::desktop::tao::platform::macos::WindowExtMacOS;
 use dioxus::{
     desktop::{Config, LogicalSize, WindowBuilder},
     prelude::*,
@@ -38,6 +40,7 @@ struct Workspace {
     permissions: PermissionPanel,
     task: Option<(Mode, Cancel)>,
     preview: Option<Arc<Preview>>,
+    minimize_on_run: bool,
     edited_during_run: bool,
     review_required: bool,
     completed: usize,
@@ -59,6 +62,7 @@ impl Default for Workspace {
             permissions: PermissionPanel::new(&Source::Rust(EXAMPLE.into())),
             task: None,
             preview: None,
+            minimize_on_run: true,
             edited_during_run: false,
             review_required: false,
             completed: 0,
@@ -241,6 +245,12 @@ impl Workspace {
                     false,
                 );
             }
+            Event::Update(Progress::Dispatching) => {
+                self.notify(
+                    "背景執行中，可切換 App。回到這裡按「停止」可取消後續點擊。",
+                    false,
+                );
+            }
             Event::Update(Progress::Clicked(n)) => self.completed = n,
             Event::Finished(result) => {
                 let Some((mode, cancel)) = self.task.take() else {
@@ -324,9 +334,46 @@ fn filename(path: &Path) -> String {
         .into_owned()
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq)]
+struct DockUpdate {
+    minimize: bool,
+    badge: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+impl Workspace {
+    // A plan can still be rejected as stale. Minimize only once dispatch
+    // is approved, and never bring the window back over another application.
+    fn dock_update(&self, event: &Event, focused: bool) -> Option<DockUpdate> {
+        let (Mode::Execute, cancel) = self.task.as_ref()? else {
+            return None;
+        };
+        let count = self.preview.as_ref()?.points.len();
+        let minimize = matches!(event, Event::Update(Progress::Dispatching))
+            && self.minimize_on_run
+            && focused
+            && !cancel.requested();
+        let badge = match event {
+            Event::Update(Progress::Dispatching) if !cancel.requested() => {
+                Some(format!("0/{count}"))
+            }
+            Event::Update(Progress::Clicked(n)) => Some(format!("{n}/{count}")),
+            Event::Finished(_) if focused || cancel.requested() => None,
+            Event::Finished(result) => Some(if result.is_ok() { "✓" } else { "!" }.into()),
+            _ => return None,
+        };
+        Some(DockUpdate { minimize, badge })
+    }
+}
+
 #[component]
 fn App() -> Element {
     let mut state = use_signal(Workspace::default);
+    #[cfg(target_os = "macos")]
+    let window = dioxus::desktop::use_window();
+    #[cfg(target_os = "macos")]
+    let focus_window = window.clone();
     #[cfg(target_os = "macos")]
     dioxus::desktop::use_wry_event_handler(move |event, _| {
         use dioxus::desktop::{WindowEvent, tao::event::Event as AppEvent};
@@ -337,6 +384,9 @@ fn App() -> Element {
                 ..
             }
         ) {
+            if state.peek().task.is_none() {
+                focus_window.set_badge_label(None);
+            }
             state.write().recheck_permissions();
         }
     });
@@ -344,7 +394,16 @@ fn App() -> Element {
         let (commands, mut updates) = worker::start();
         spawn(async move {
             while let Some(event) = updates.recv().await {
+                #[cfg(target_os = "macos")]
+                let dock = state.peek().dock_update(&event, window.is_focused());
                 state.write().receive(event);
+                #[cfg(target_os = "macos")]
+                if let Some(update) = dock {
+                    window.set_badge_label(update.badge);
+                    if update.minimize {
+                        window.set_minimized(true);
+                    }
+                }
             }
         });
         commands
@@ -425,13 +484,19 @@ fn App() -> Element {
                     button { disabled:busy, title:"檢查權限並列出視窗", onclick:move |_|list.call(()), "重新整理" }
                 }
                 div { class:"actions",
+                    label { class:"minimize", title:"通過檢查後縮小 Rustomation，點 Dock 圖示可回來停止。請讓目標視窗保持開啟。",
+                        input { r#type:"checkbox", checked:ws.minimize_on_run, disabled:busy,
+                            onchange:move |e| state.write().minimize_on_run=e.checked() }
+                        "執行時縮小"
+                    }
                     button { disabled:busy || no_target, onclick:move |_|start.call(Mode::Preview), if ws.review_required {"更新預覽"} else {"預覽"} }
                     if running {
                         button { class:"stop", disabled:ws.task.as_ref().is_some_and(|(_,c)|c.requested()),
                             onclick:move |_|state.write().stop(), "■　停止" }
                     } else {
                         button { class:"primary", disabled:busy || no_target || ws.review_required, onclick:move |_|start.call(Mode::Execute),
-                            "▶　執行點擊"
+                            title:"在背景對指定視窗送出真實點擊，不移動系統游標",
+                            "▶　背景執行"
                         }
                     }
                 }
@@ -508,8 +573,8 @@ fn App() -> Element {
                             p {"標題可縮短成固定片段。選「依腳本選窗」後按預覽檢查。"}
                         } else if matches!(&ws.source, Source::Rust(text) if text == EXAMPLE) {
                             strong {"Brave Browser · 神姬計劃X"}
-                            p {"請讓遊戲分頁顯示背包格子，保持「武器」標籤可見。按「預覽」核對 6 × 3 格，確認後再按「執行點擊」。"}
-                            p {"腳本只點選格子，最後的「確定」由你操作。"}
+                            p {"請讓遊戲分頁顯示背包格子，保持「武器」標籤可見。按「預覽」核對 6 × 3 格，確認後再按「背景執行」。"}
+                            p {"可切換到其他 App，請保持遊戲視窗展開。腳本只點格子，不按「確定」。"}
                         } else {
                             strong {"依腳本選擇實際視窗"}
                             p {"按「預覽」檢查 target()。只有一個符合條件的視窗時才能執行。若要產生條件，按「重新整理」後選擇實際視窗。"}
@@ -595,7 +660,7 @@ fn permission_panel(mut state: Signal<Workspace>, busy: bool) -> Element {
         (_, None) => "Rust 語法尚未完整，完成後會自動更新",
         (_, Some(u)) if !u.anchor || !u.plan => "尚未辨識完整的 anchor_text() 和 plan()",
         _ if matches!(ws.source, Source::Component(_)) => "依 click-script 介面估算，載入時驗證",
-        _ => "預覽需擷取畫面，執行點擊另需輔助使用",
+        _ => "預覽需擷取畫面，背景點擊另需輔助使用",
     };
     rsx! {
         div { class:"permission-panel", role:"group", "aria-label":"腳本權限",
@@ -734,6 +799,37 @@ mod tests {
         };
         assert!(matches!(job.source,Source::Rust(ref s) if s=="new code"));
         assert!(job.mode == Mode::Preview);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn minimize_only_after_approved_dispatch_and_never_restore_focus() {
+        let mut ws = Workspace::default();
+        ws.begin(Mode::Preview);
+        ws.receive(plan());
+        let start = Event::Update(Progress::Dispatching);
+        assert_eq!(ws.dock_update(&start, true), None);
+        ws.receive(Event::Finished(Ok(())));
+        ws.begin(Mode::Execute);
+        assert_eq!(ws.dock_update(&plan(), true), None);
+        ws.receive(plan());
+        let update = ws.dock_update(&start, true).unwrap();
+        assert!(update.minimize);
+        assert_eq!(update.badge.as_deref(), Some("0/1"));
+        assert!(!ws.dock_update(&start, false).unwrap().minimize);
+        ws.minimize_on_run = false;
+        assert!(!ws.dock_update(&start, true).unwrap().minimize);
+        let done = Event::Finished(Ok(()));
+        assert_eq!(
+            ws.dock_update(&done, false).unwrap(),
+            DockUpdate {
+                minimize: false,
+                badge: Some("✓".into()),
+            }
+        );
+        assert!(ws.dock_update(&done, true).unwrap().badge.is_none());
+        ws.stop();
+        assert_eq!(ws.dock_update(&start, true), None);
     }
 
     #[test]
