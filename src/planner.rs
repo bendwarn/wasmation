@@ -42,6 +42,16 @@ impl Runtime {
         Ok(Self { engine, linker })
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn validate_interface(&self, bytes: &[u8]) -> Result<()> {
+        let component =
+            Component::from_binary(&self.engine, bytes).context("無法載入 WASM 元件")?;
+        // Check the exported functions without instantiating or running guest code.
+        ClickScriptPre::new(self.linker.instantiate_pre(&component)?)
+            .context("WASM 與 click-script 的 WIT 介面不相容")?;
+        Ok(())
+    }
+
     pub fn load(&self, bytes: &[u8]) -> Result<Script> {
         let component =
             Component::from_binary(&self.engine, bytes).context("無法載入 WASM 元件")?;

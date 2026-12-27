@@ -1,7 +1,8 @@
 //! Native calls stay here; no SDK objects cross the WIT or UI boundary.
 use crate::{
+    permissions::Access,
     planner::Point,
-    run::{DesktopDriver, Frame, Window},
+    run::{DesktopDriver, Frame, Mode, Window},
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -11,74 +12,6 @@ use cua_driver_contract::{
 };
 use cua_driver_sdk::CuaDriver;
 use std::{sync::Arc, time::Duration};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Permission {
-    Accessibility,
-    ScreenRecording,
-}
-
-impl Permission {
-    pub fn open(self) -> Result<()> {
-        let url = match self {
-            Self::Accessibility => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-            }
-            Self::ScreenRecording => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-            }
-        };
-        let exit = std::process::Command::new("/usr/bin/open")
-            .arg(url)
-            .status()
-            .context("無法開啟系統設定")?;
-        ensure!(exit.success(), "請手動開啟「系統設定」的「隱私權與安全性」");
-        Ok(())
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Accessibility => "輔助使用",
-            Self::ScreenRecording => "螢幕錄製",
-        }
-    }
-}
-
-fn missing_permissions(status: cua_driver_sdk::MacOsPermissionStatus) -> Vec<Permission> {
-    let mut missing = Vec::new();
-    if !status.accessibility {
-        missing.push(Permission::Accessibility);
-    }
-    if !status.screen_recording {
-        missing.push(Permission::ScreenRecording);
-    }
-    missing
-}
-
-pub fn permissions(request: bool) -> Result<()> {
-    let status = if request {
-        cua_driver_sdk::request_mac_os_permissions()
-    } else {
-        cua_driver_sdk::current_mac_os_permission_status()
-    };
-    let missing = missing_permissions(status);
-    if let Some(first) = missing.first() {
-        // macOS may suppress repeated permission prompts. Navigate explicitly
-        // only for a user-initiated request, never while checking a live run.
-        if request {
-            first.open()?;
-        }
-        let names = missing
-            .iter()
-            .map(|p| p.name())
-            .collect::<Vec<_>>()
-            .join("」和「");
-        bail!(
-            "請為 Automation 或啟動 CLI 的終端機開啟「{names}」。如未列出，按「＋」加入，再重新檢查。"
-        );
-    }
-    Ok(())
-}
 
 pub struct Desktop {
     rt: tokio::runtime::Runtime,
@@ -146,8 +79,9 @@ impl Desktop {
             })
             .collect())
     }
-    pub fn bind<'a>(&'a self, window: &'a Window) -> LiveWindow<'a> {
+    pub fn bind<'a>(&'a self, window: &'a Window, mode: Mode) -> LiveWindow<'a> {
         LiveWindow {
+            mode,
             desktop: self,
             window,
             last: None,
@@ -162,6 +96,7 @@ impl Drop for Desktop {
 }
 
 pub struct LiveWindow<'a> {
+    mode: Mode,
     desktop: &'a Desktop,
     window: &'a Window,
     last: Option<image::RgbImage>,
@@ -225,7 +160,7 @@ impl DesktopDriver for LiveWindow<'_> {
         Some(self.window)
     }
     fn check_target(&mut self) -> Result<()> {
-        permissions(false)?;
+        Access::live(self.mode).check(Access::current())?;
         let windows = self.desktop.windows(Some(self.window.pid))?;
         ensure!(
             windows.contains(self.window),
@@ -236,7 +171,10 @@ impl DesktopDriver for LiveWindow<'_> {
 
     fn locate(&mut self, label: &str) -> Result<Frame> {
         self.check_target()?;
-        let (state, bytes) = self.capture(true)?;
+        // A preview can use OCR alone. Never request an AX tree if the
+        // host has no Accessibility grant.
+        let tree = Access::current().accessibility;
+        let (state, bytes) = self.capture(tree)?;
         let image = image::load_from_memory(&bytes)?.into_rgb8();
         let (width, height) = image.dimensions();
         let anchor = match self.ax_anchor(&state, label, width, height) {
@@ -259,6 +197,8 @@ impl DesktopDriver for LiveWindow<'_> {
     }
 
     fn click(&mut self, point: Point) -> Result<()> {
+        ensure!(self.mode == Mode::Execute, "預覽模式不可點擊");
+        Access::live(Mode::Execute).check(Access::current())?;
         let before = self.last.as_ref().context("缺少初始快照")?;
         let result = self
             .desktop
@@ -323,28 +263,6 @@ fn changed(before: &image::RgbImage, after: &image::RgbImage, point: Point) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn authorization_opens_only_the_first_missing_pane() {
-        use Permission::*;
-        use cua_driver_sdk::MacOsPermissionStatus;
-        for (accessibility, screen_recording, first) in [
-            (false, false, Some(Accessibility)),
-            (true, false, Some(ScreenRecording)),
-            (false, true, Some(Accessibility)),
-            (true, true, None),
-        ] {
-            assert_eq!(
-                missing_permissions(MacOsPermissionStatus {
-                    accessibility,
-                    screen_recording
-                })
-                .first()
-                .copied(),
-                first
-            );
-        }
-    }
 
     #[test]
     fn local_evidence_ignores_unrelated_changes_and_clips_to_edges() {

@@ -2,6 +2,8 @@ mod cli;
 mod compiler;
 #[cfg(target_os = "macos")]
 mod desktop;
+#[cfg(target_os = "macos")]
+mod permissions;
 mod planner;
 mod run;
 mod selector;

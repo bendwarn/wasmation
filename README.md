@@ -29,7 +29,7 @@ rustomation preview script/click_beast_grid.rs --image /path/to/weapon.png
 
 ### 查詢應用程式和視窗
 
-用 `apps` 搜尋應用程式及 Bundle ID。查詢視窗還需要下節的兩項 macOS 權限。
+用 `apps` 搜尋應用程式及 Bundle ID。查詢實際視窗標題需要「螢幕錄製」。
 
 ```sh
 rustomation apps brv
@@ -61,6 +61,26 @@ rustomation preview my_script.rs
 
 在桌面版按「重新整理」，搜尋後從選單選取視窗。右側預覽區會顯示可複製的程式碼。貼到編輯器後選「依腳本選窗 · 實際視窗」，按「預覽」核對目標。搜尋框只篩選選單，不會修改腳本條件。
 
+### 先看腳本需要哪些權限
+
+桌面版在開啟和修改 Rust 腳本時，會更新上方的「實際視窗權限」。已允許的項目會打勾，缺少的項目可直接點進系統設定。即使選擇模擬視窗，仍能預先看到實際操作的需求。返回 App 時會自動重查，也能按「重新檢查」。
+
+| 工作 | 依據 | 需要的 macOS 桌面權限 |
+|---|---|---|
+| 編譯、模擬、用現有圖片預覽、查詢 App | 無需擷取或操作桌面 | 無 |
+| 列出視窗、依 `target()` 選窗 | 讀取視窗標題 | 螢幕錄製 |
+| 預覽實際視窗 | 擷取畫面並尋找 `anchor_text()` | 螢幕錄製 |
+| 在實際視窗執行 | 定位後依 `plan()` 送出點擊 | 螢幕錄製、輔助使用 |
+
+```sh
+rustomation permissions script/click_beast_grid.rs
+rustomation permissions script/click_beast_grid.rs --preview --json
+rustomation permissions script/click_beast_grid.rs --demo
+rustomation permissions /tmp/grid.wasm --json
+```
+
+給定腳本時，預設估算用它操作實際視窗的需求，無須選定視窗。這些指令不會執行腳本、要求授權或開啟設定頁。`--json` 的 `required` 列出需要的權限，`missing` 列出目前尚缺的項目。若 `callbacks_detected` 為 false，表示未完整辨識必要函式，不能把空清單當成可直接執行的保證。估算只處理範本支援的頂層 Rust 函式宣告，無法展開巨集或判定條件編譯結果。執行時宿主會依實際操作重查。
+
 ### 從終端機操作真實視窗
 
 ```sh
@@ -72,7 +92,7 @@ rustomation windows --json
 
 這台 Mac 的「輔助使用」權限頁名為「裝置控制和資料取用」，「螢幕錄製」權限頁名為「螢幕與系統錄音」。頁名可能隨 macOS 版本而不同。
 
-macOS 可能把 CLI 權限歸在啟動它的終端機。可以用 `rustomation permissions --request` 觸發系統授權提示。確認兩項權限後，從 `windows` 結果取得目標 ID。以下的 `1234` 請替換成當下的視窗 ID。
+macOS 可能把 CLI 權限歸在啟動它的終端機。可以用 `rustomation permissions --request` 觸發系統授權提示。允許螢幕錄製後，即可從 `windows` 結果取得目標 ID。以下的 `1234` 請替換成當下的視窗 ID。
 
 ```sh
 rustomation preview --window 1234
@@ -98,7 +118,7 @@ cargo run --locked
 ## 操作實際視窗
 
 1. 建議先執行 `./scripts/bundle-macos.sh`，固定從 `dist/Automation.app` 啟動。此腳本產生供本機測試的開發版，預設使用 ad hoc 簽章。可用環境變數 `CODESIGN_IDENTITY` 指定簽章身分。重編或改簽 App 可能需要重新授權。
-2. 在 App 按「授權」，會開啟第一個缺少的權限設定。也可以按底部「輔助使用 ↗」或「螢幕錄製 ↗」直達各頁，允許 Automation。若未列出，按「＋」加入 `dist/Automation.app`。必要時重開 App。按「重新整理」後，在上方選擇目標視窗。修改腳本沿用宿主的權限。
+2. 按權限列中缺少的「螢幕錄製 ↗」或「輔助使用 ↗」，在各自的系統設定頁允許 Automation。若未列出，按「＋」加入 `dist/Automation.app`。必要時重開 App。按「重新整理」後，在上方選擇目標視窗。修改腳本沿用宿主的權限。
 3. 先用「預覽」核對截圖和點位。範例用「武器」中心左移 60、下移 245 像素作為第一格，間距為 249 像素。這些數值取自原本的畫面比例，改變縮放後需要重新校準。
 4. **「執行點擊」會直接操作選定的真實視窗。** 未曾預覽時可直接執行。有預覽後再修改程式或更換目標，需先更新預覽。執行時會重新定位，若視窗身分改變或點位變動超過 1 像素就停止並顯示新計畫。
 

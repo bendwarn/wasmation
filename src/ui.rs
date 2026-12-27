@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use crate::permissions::{Access, Missing, Usage};
 use crate::{
     compiler::EXAMPLE,
     run::{Cancel, Job, Mode, Preview, Progress, Source, Target, Window},
@@ -32,7 +34,8 @@ struct Workspace {
     selected: Target,
     query: String,
     listing: bool,
-    show_settings: bool,
+    #[cfg(target_os = "macos")]
+    permissions: PermissionPanel,
     task: Option<(Mode, Cancel)>,
     preview: Option<Arc<Preview>>,
     edited_during_run: bool,
@@ -52,7 +55,8 @@ impl Default for Workspace {
             selected: Target::Demo,
             query: String::new(),
             listing: false,
-            show_settings: false,
+            #[cfg(target_os = "macos")]
+            permissions: PermissionPanel::new(&Source::Rust(EXAMPLE.into())),
             task: None,
             preview: None,
             edited_during_run: false,
@@ -74,6 +78,15 @@ impl Workspace {
         self.error = error;
     }
 
+    fn operation_error(&mut self, error: anyhow::Error) {
+        #[cfg(target_os = "macos")]
+        if let Some(missing) = error.downcast_ref::<Missing>() {
+            self.permissions.blocked = Some(missing.required);
+            self.permissions.granted = missing.granted;
+        }
+        self.notify(format!("{error:#}"), true);
+    }
+
     fn invalidate(&mut self) {
         self.review_required |= self.preview.is_some();
         self.preview = None;
@@ -82,6 +95,8 @@ impl Workspace {
 
     fn edit(&mut self, text: String) {
         self.source = Source::Rust(text);
+        #[cfg(target_os = "macos")]
+        self.permissions.analyze(&self.source);
         self.dirty = true;
         if self.task.is_some() {
             self.edited_during_run = true;
@@ -123,6 +138,10 @@ impl Workspace {
             }
         };
         self.selected = selected;
+        #[cfg(target_os = "macos")]
+        {
+            self.permissions.blocked = None;
+        }
         self.invalidate();
         self.notify(message, false);
     }
@@ -139,6 +158,10 @@ impl Workspace {
     fn begin(&mut self, mode: Mode) -> Option<Command> {
         if self.busy() {
             return None;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.permissions.blocked = None;
         }
         let target = self.selected.clone();
         // Changes after a preview must never silently authorize a different plan.
@@ -176,7 +199,10 @@ impl Workspace {
         match event {
             Event::Windows(result) => {
                 self.listing = false;
-                self.show_settings = result.is_err();
+                #[cfg(target_os = "macos")]
+                {
+                    self.permissions.blocked = None;
+                }
                 match result {
                     Ok(windows) => {
                         if let Target::Window(old) = &self.selected
@@ -195,7 +221,7 @@ impl Workspace {
                         self.selected = Target::Demo;
                         self.windows.clear();
                         self.invalidate();
-                        self.notify(format!("{e:#}"), true);
+                        self.operation_error(e);
                     }
                 }
             }
@@ -225,7 +251,7 @@ impl Workspace {
                     Err(_) if cancel.requested() => {
                         self.notify(format!("已停止，已確認 {n} 個點。"), false)
                     }
-                    Err(e) => self.notify(format!("{e:#}"), true),
+                    Err(e) => self.operation_error(e),
                     Ok(()) if mode == Mode::Preview => {
                         self.notify(format!("預覽完成，共 {count} 個點，未送出點擊。"), false)
                     }
@@ -266,6 +292,8 @@ impl Workspace {
         self.invalidate();
         self.name = name;
         self.source = source;
+        #[cfg(target_os = "macos")]
+        self.permissions.analyze(&self.source);
         self.dirty = false;
         self.notify("腳本已載入。請只執行你信任的程式碼。", false);
     }
@@ -301,6 +329,19 @@ fn filename(path: &Path) -> String {
 #[component]
 fn App() -> Element {
     let mut state = use_signal(Workspace::default);
+    #[cfg(target_os = "macos")]
+    dioxus::desktop::use_wry_event_handler(move |event, _| {
+        use dioxus::desktop::{WindowEvent, tao::event::Event as AppEvent};
+        if matches!(
+            event,
+            AppEvent::WindowEvent {
+                event: WindowEvent::Focused(true),
+                ..
+            }
+        ) {
+            state.write().recheck_permissions();
+        }
+    });
     let tx = use_hook(move || {
         let (commands, mut updates) = worker::start();
         spawn(async move {
@@ -323,22 +364,13 @@ fn App() -> Element {
             ws.notify("背景工作已結束，請重新啟動。", true);
         }
     });
-    let list = use_callback(move |request_permissions: bool| {
+    let list = use_callback(move |_: ()| {
         if state.peek().busy() {
             return;
         }
         state.write().listing = true;
-        if request_permissions {
-            state.write().show_settings = true;
-            state
-                .write()
-                .notify("正在檢查權限，將開啟第一個尚未授權的設定頁…", false);
-        } else {
-            state.write().notify("正在取得可用視窗…", false);
-        }
-        send.call(Command::Windows {
-            request_permissions,
-        });
+        state.write().notify("正在取得可用視窗…", false);
+        send.call(Command::Windows);
     });
     let start = use_callback(move |mode: Mode| {
         let command = state.write().begin(mode);
@@ -392,8 +424,7 @@ fn App() -> Element {
                             option { key:"{w.id}", value:"{w.id}", "{w.app} · {w.title} (#{w.id})" }
                         }
                     }
-                    button { disabled:busy, title:"檢查權限並列出視窗", onclick:move |_|list.call(false), "重新整理" }
-                    button { disabled:busy, title:"向 macOS 要求輔助使用與螢幕錄製權限", onclick:move |_|list.call(true), "授權" }
+                    button { disabled:busy, title:"檢查權限並列出視窗", onclick:move |_|list.call(()), "重新整理" }
                 }
                 div { class:"actions",
                     button { disabled:busy, onclick:move |_|start.call(Mode::Preview), if ws.review_required {"更新預覽"} else {"預覽"} }
@@ -407,6 +438,7 @@ fn App() -> Element {
                     }
                 }
             }
+            {permission_panel(state, busy)}
             div { class:"panels",
                 section { class:"editor",
                     div { class:"bar",
@@ -485,9 +517,6 @@ fn App() -> Element {
             }
             footer { class:if ws.error {"error"} else {""}, role:"status",
                 b { "{status}" } span { class:"message", "{ws.message}" }
-                if ws.show_settings {
-                    {permission_links(state, busy)}
-                }
                 if count>0 {
                     div { class:"meter", div { style:"width: {progress}%" } }
                     code {"{ws.completed} / {count}"}
@@ -498,22 +527,99 @@ fn App() -> Element {
 }
 
 #[cfg(target_os = "macos")]
-fn permission_links(mut state: Signal<Workspace>, busy: bool) -> Element {
-    use crate::desktop::Permission;
-    let mut open = move |pane: Permission| {
-        if let Err(e) = pane.open() {
-            state.write().notify(format!("{e:#}"), true);
+struct PermissionPanel {
+    usage: Option<Usage>,
+    granted: Access,
+    // An actual denied operation takes precedence over a source estimate.
+    blocked: Option<Access>,
+}
+
+#[cfg(target_os = "macos")]
+impl PermissionPanel {
+    fn new(source: &Source) -> Self {
+        Self {
+            usage: Usage::inspect(source).ok(),
+            granted: Access::current(),
+            blocked: None,
         }
+    }
+
+    fn analyze(&mut self, source: &Source) {
+        self.usage = Usage::inspect(source).ok();
+        self.blocked = None;
+    }
+
+    fn required(&self) -> Access {
+        self.blocked
+            .or_else(|| self.usage.map(|usage| usage.live(Mode::Execute)))
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Workspace {
+    fn recheck_permissions(&mut self) {
+        self.update_grants(Access::current());
+    }
+
+    fn update_grants(&mut self, granted: Access) {
+        self.permissions.granted = granted;
+        if let Some(required) = self.permissions.blocked
+            && required.missing(self.permissions.granted) == Access::default()
+        {
+            self.permissions.blocked = None;
+            self.notify("權限已更新。請重新整理視窗或再次預覽。", false);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn permission_panel(mut state: Signal<Workspace>, busy: bool) -> Element {
+    let ws = state.read();
+    let panel = &ws.permissions;
+    let required = panel.required();
+    let missing = required.missing(panel.granted);
+    let note = match (panel.blocked, panel.usage) {
+        (Some(Access::WINDOWS), _) => "讀取視窗標題或預覽畫面只需螢幕錄製",
+        (Some(_), _) => "讀取畫面並操作指定視窗",
+        (_, None) => "Rust 語法尚未完整，完成後會自動更新",
+        (_, Some(u)) if !u.anchor || !u.plan => "尚未辨識完整的 anchor_text() 和 plan()",
+        _ if matches!(ws.source, Source::Component(_)) => "依 click-script 介面估算，載入時驗證",
+        _ => "預覽需擷取畫面，執行點擊另需輔助使用",
     };
     rsx! {
-        button {disabled:busy, onclick:move |_|open(Permission::Accessibility), "輔助使用 ↗"}
-        button {disabled:busy, onclick:move |_|open(Permission::ScreenRecording), "螢幕錄製 ↗"}
+        div { class:"permission-panel", role:"group", "aria-label":"腳本權限",
+            div { class:"permission-note",
+                strong {"實際視窗權限"}
+                if ws.selected == Target::Demo { span { class:"local-note", "模擬免授權" } }
+                span {"{note}"}
+            }
+            for permission in required.items() {
+                if missing.items().any(|p| p == permission) {
+                    button {
+                        key:"{permission.key()}", class:"grant", disabled:busy,
+                        title:permission.reason(),
+                        onclick:move |_| {
+                            if let Err(e) = permission.open() {
+                                state.write().notify(format!("{e:#}"),true);
+                            }
+                        },
+                        "{permission.name()} ↗"
+                    }
+                } else {
+                    span { key:"{permission.key()}", class:"granted", title:permission.reason(), "✓ {permission.name()}" }
+                }
+            }
+            if required != Access::default() {
+                button { class:"recheck", disabled:busy, onclick:move |_|state.write().recheck_permissions(), "重新檢查" }
+            }
+        }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn permission_links(_: Signal<Workspace>, _: bool) -> Element {
-    rsx! {}
+fn permission_panel(_: Signal<Workspace>, _: bool) -> Element {
+    rsx! { div {} }
 }
 
 fn position(x: f64, y: f64, w: u32, h: u32) -> String {
@@ -570,6 +676,38 @@ mod tests {
             points: vec![Point { x: 240., y: 445. }],
             label: "武器".into(),
         })))
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn permission_links_follow_edits_grants_and_actual_errors() {
+        let mut ws = Workspace::default();
+        ws.update_grants(Access::default());
+        assert_eq!(ws.permissions.required(), Access::live(Mode::Execute));
+        ws.edit("fn anchor_text() {}".into());
+        assert_eq!(ws.permissions.required(), Access::WINDOWS);
+        ws.edit("fn plan( ".into());
+        assert_eq!(ws.permissions.required(), Access::default());
+        ws.edit(EXAMPLE.into());
+        let denied = Access::WINDOWS.check(Access::default()).unwrap_err();
+        ws.receive(Event::Windows(Err(denied)));
+        assert_eq!(ws.permissions.required(), Access::WINDOWS);
+        ws.update_grants(Access::WINDOWS);
+        assert!(!ws.error && ws.permissions.blocked.is_none());
+        let missing = ws.permissions.required().missing(ws.permissions.granted);
+        assert_eq!(
+            missing.items().collect::<Vec<_>>(),
+            vec![crate::permissions::Permission::Accessibility]
+        );
+        ws.update_grants(Access::live(Mode::Execute));
+        assert_eq!(
+            ws.permissions.required().missing(ws.permissions.granted),
+            Access::default()
+        );
+        ws.receive(Event::Windows(Err(anyhow::anyhow!(
+            "unrelated driver error"
+        ))));
+        assert!(ws.permissions.blocked.is_none());
     }
 
     #[test]

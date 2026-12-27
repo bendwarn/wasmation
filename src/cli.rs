@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use crate::permissions::{Access, Permission as Pane, Usage};
 use crate::{
     cache_dir, compiler,
     planner::{Point, Runtime},
@@ -6,7 +8,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 #[cfg(not(feature = "desktop"))]
 use clap::CommandFactory;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand};
 use serde_json::json;
 use std::{
     ffi::OsString,
@@ -38,8 +40,17 @@ enum Action {
     },
     /// 用應用程式、Bundle ID 或標題模糊搜尋視窗
     Windows(WindowArgs),
-    /// 檢查 macOS 權限，或開啟指定的權限設定
+    /// 檢查 macOS 權限，提供腳本時估算實際視窗所需權限
     Permissions {
+        /// Rust 腳本或 click-script WASM，僅分析、不操作視窗
+        #[arg(conflicts_with_all = ["open", "request"])]
+        script: Option<PathBuf>,
+        /// 僅預覽實際視窗
+        #[arg(long, requires = "script")]
+        preview: bool,
+        /// 模擬執行，無需桌面權限
+        #[arg(long, requires = "script")]
+        demo: bool,
         #[arg(long, value_enum, conflicts_with = "request")]
         open: Option<Pane>,
         /// 要求權限並開啟第一個仍缺少的設定頁
@@ -98,7 +109,8 @@ struct RunArgs {
     window: Option<u64>,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[cfg(not(target_os = "macos"))]
+#[derive(Clone, Copy, clap::ValueEnum)]
 enum Pane {
     Accessibility,
     ScreenRecording,
@@ -136,7 +148,13 @@ pub fn run() -> Result<()> {
         }
         Some(Action::Apps { query }) => apps(&query, json),
         Some(Action::Windows(args)) => windows(args, json),
-        Some(Action::Permissions { open, request }) => permissions(open, request, json),
+        Some(Action::Permissions {
+            script,
+            preview,
+            demo,
+            open,
+            request,
+        }) => permissions(script.as_deref(), preview, demo, open, request, json),
         Some(Action::Build { script, output }) => build(&script, output, json),
         Some(Action::Preview {
             script,
@@ -240,7 +258,7 @@ fn printable(s: &str) -> String {
 
 #[cfg(target_os = "macos")]
 fn windows(args: WindowArgs, json: bool) -> Result<()> {
-    crate::desktop::permissions(false)?;
+    Access::WINDOWS.check(Access::current())?;
     let list = crate::desktop::Desktop::new()?.windows(None)?;
     let mut hits = list
         .iter()
@@ -273,15 +291,90 @@ fn windows(args: WindowArgs, json: bool) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn permissions(open: Option<Pane>, request: bool, json: bool) -> Result<()> {
-    use crate::desktop::Permission;
-    match open {
-        Some(Pane::Accessibility) => Permission::Accessibility.open()?,
-        Some(Pane::ScreenRecording) => Permission::ScreenRecording.open()?,
-        None if request => crate::desktop::permissions(true)?,
-        None => {}
+fn permissions(
+    script: Option<&Path>,
+    preview: bool,
+    demo: bool,
+    open: Option<Pane>,
+    request: bool,
+    json: bool,
+) -> Result<()> {
+    if let Some(path) = script {
+        let src = source(Some(path))?;
+        if let Source::Component(bytes) = &src {
+            Runtime::new()?.validate_interface(bytes)?;
+        }
+        let usage = Usage::inspect(&src)?;
+        let operation = if demo {
+            "demo"
+        } else if preview {
+            "preview"
+        } else {
+            "run"
+        };
+        let required = if demo {
+            Access::default()
+        } else {
+            usage.live(if preview {
+                Mode::Preview
+            } else {
+                Mode::Execute
+            })
+        };
+        let missing = required.missing(Access::current());
+        let complete = usage.anchor && usage.plan;
+        if json {
+            let keys = |set: Access| set.items().map(Pane::key).collect::<Vec<_>>();
+            println!(
+                "{}",
+                json!({"mode":operation, "required":keys(required),
+                "missing":keys(missing), "callbacks_detected":complete})
+            );
+        } else {
+            if !complete {
+                println!("未完整辨識 anchor_text() 和 plan()，以下僅列出可推斷的需求。");
+            }
+            if demo {
+                println!("模擬執行不需要桌面權限。");
+            } else {
+                println!(
+                    "{}",
+                    if preview {
+                        "實際視窗預覽"
+                    } else {
+                        "實際視窗執行"
+                    }
+                );
+                for p in required.items() {
+                    let status = if missing.items().any(|m| m == p) {
+                        "未允許"
+                    } else {
+                        "已允許"
+                    };
+                    println!("{}　{status}　{}", p.name(), p.reason());
+                }
+                for p in missing.items() {
+                    println!(
+                        "rustomation permissions --open {}",
+                        p.key().replace('_', "-")
+                    );
+                }
+            }
+        }
+        return Ok(());
     }
-    let status = cua_driver_sdk::current_mac_os_permission_status();
+    if let Some(pane) = open {
+        pane.open()?;
+    }
+    if request {
+        let status = cua_driver_sdk::request_mac_os_permissions().into();
+        let required = Access::live(Mode::Execute);
+        if let Some(first) = required.missing(status).items().next() {
+            first.open()?;
+        }
+        required.check(status)?;
+    }
+    let status = Access::current();
     if json {
         println!(
             "{}",
@@ -307,7 +400,14 @@ fn windows(_: WindowArgs, _: bool) -> Result<()> {
     bail!("視窗操作需要 macOS")
 }
 #[cfg(not(target_os = "macos"))]
-fn permissions(_: Option<Pane>, _: bool, _: bool) -> Result<()> {
+fn permissions(
+    _: Option<&Path>,
+    _: bool,
+    _: bool,
+    _: Option<Pane>,
+    _: bool,
+    _: bool,
+) -> Result<()> {
     bail!("系統權限需要 macOS")
 }
 
@@ -348,7 +448,7 @@ fn execute(
         );
         #[cfg(target_os = "macos")]
         {
-            crate::desktop::permissions(false)?;
+            Access::live(mode).check(Access::current())?;
             desktop = crate::desktop::Desktop::new()?;
             let windows = desktop.windows(None)?;
             target = match window {
@@ -369,7 +469,7 @@ fn execute(
                 printable(&target.app),
                 printable(&target.title)
             );
-            live = desktop.bind(&target);
+            live = desktop.bind(&target, mode);
             &mut live
         }
         #[cfg(not(target_os = "macos"))]
@@ -540,16 +640,23 @@ mod tests {
             command("permissions"),
             Ok(Action::Permissions {
                 open: None,
-                request: false
+                request: false,
+                ..
             })
         ));
         assert!(matches!(
             command("permissions --open screen-recording"),
             Ok(Action::Permissions {
                 open: Some(Pane::ScreenRecording),
-                request: false
+                request: false,
+                ..
             })
         ));
         assert!(command("permissions --open accessibility --request").is_err());
+        assert!(command("permissions script.rs --request").is_err());
+        assert!(command("permissions script.rs --open screen-recording").is_err());
+        assert!(command("permissions --demo").is_err());
+        assert!(command("permissions a.rs --demo --json").is_ok());
+        assert!(command("permissions a.wasm --preview").is_ok());
     }
 }
