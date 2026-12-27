@@ -1,5 +1,11 @@
 use super::Point;
 
+pub fn target() -> WindowSelector {
+    WindowSelector::new()
+        .bundle_id("com.brave.Browser")
+        .title_contains("神姬計劃X")
+}
+
 // Offsets are in screenshot pixels at the calibrated game zoom.
 pub const ROWS: u32 = 3;
 pub const COLUMNS: u32 = 6;

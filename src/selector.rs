@@ -179,9 +179,19 @@ mod tests {
         let cache = tempfile::tempdir()?;
         let rt = Runtime::new()?;
         let mut w = window(1, "神姬計劃X \"a\"\\b\nfoo");
+        let base = r#"
+            use super::Point;
+            pub fn anchor_text() -> String { "武器".to_owned() }
+            pub fn plan(anchor: Point, _: u32, _: u32) -> Result<Vec<Point>, String> {
+                Ok(vec![anchor])
+            }
+        "#;
+        let legacy = compiler::build(cache.path(), base, &Cancel::default())?;
+        assert!(rt.load(&legacy.bytes)?.target.is_none());
+
         for id in [Some("com.brave.Browser".to_owned()), None] {
             w.bundle_id = id;
-            let source = format!("{}\n{}", compiler::EXAMPLE, w.rust_target());
+            let source = format!("{base}\n{}", w.rust_target());
             let component = compiler::build(cache.path(), &source, &Cancel::default())?;
             let script = rt.load(&component.bytes)?;
             let rule = script.target.unwrap();

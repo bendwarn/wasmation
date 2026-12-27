@@ -11,7 +11,6 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
 #[derive(Clone, Default)]
@@ -42,7 +41,6 @@ pub struct Window {
 #[cfg(feature = "desktop")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
-    Demo,
     Script,
     Window(Window),
 }
@@ -104,30 +102,6 @@ pub trait DesktopDriver {
     fn click(&mut self, point: Point) -> Result<()>;
 }
 
-pub struct Demo;
-impl DesktopDriver for Demo {
-    fn locate(&mut self, label: &str) -> Result<Frame> {
-        ensure!(
-            label == "武器",
-            "模擬視窗找不到「{label}」，可用的定位文字為「武器」"
-        );
-        Ok(Frame {
-            width: 2880,
-            height: 1800,
-            anchor: Point { x: 300., y: 200. },
-            #[cfg(feature = "desktop")]
-            image: None,
-        })
-    }
-    fn check_target(&mut self) -> Result<()> {
-        Ok(())
-    }
-    fn click(&mut self, _: Point) -> Result<()> {
-        std::thread::sleep(Duration::from_millis(120));
-        Ok(())
-    }
-}
-
 pub enum Progress {
     Status(String),
     Plan(Arc<Preview>),
@@ -182,6 +156,10 @@ impl Job {
     ) -> Result<()> {
         self.cancel.check()?;
         let window = driver.window().cloned();
+        ensure!(
+            self.mode == Mode::Preview || window.is_some(),
+            "執行點擊需要指定實際視窗"
+        );
         if let (Some(w), Some(rule)) = (&window, &script.target) {
             ensure!(rule.matches(w), "指定視窗不符合腳本的 target()，已停止");
         }
@@ -242,6 +220,17 @@ fn validate(points: &[Point], width: u32, height: u32) -> Result<()> {
         ensure!(seen.insert((p.x as u32, p.y as u32)), "第 {} 點重複", i + 1);
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub fn test_frame() -> Frame {
+    Frame {
+        width: 2880,
+        height: 1800,
+        anchor: Point { x: 300., y: 200. },
+        #[cfg(feature = "desktop")]
+        image: None,
+    }
 }
 
 #[cfg(test)]

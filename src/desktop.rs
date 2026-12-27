@@ -203,20 +203,7 @@ impl DesktopDriver for LiveWindow<'_> {
         let result = self
             .desktop
             .rt
-            .block_on(self.desktop.driver.click(ClickInput {
-                target: ActionTarget::Window {
-                    pid: self.window.pid,
-                    window_id: self.window.id,
-                },
-                position: ClickPosition::Coordinates {
-                    x: point.x,
-                    y: point.y,
-                },
-                delivery_mode: InputDeliveryMode::Background,
-                button: Some(ClickButton::Left),
-                count: Some(1),
-                session: None,
-            }))?;
+            .block_on(self.desktop.driver.click(click_input(self.window, point)))?;
         match result.effect {
             ActionEffect::Refused | ActionEffect::Partial | ActionEffect::SuspectedNoop => bail!(
                 "{}",
@@ -245,6 +232,23 @@ impl DesktopDriver for LiveWindow<'_> {
     }
 }
 
+fn click_input(window: &Window, point: Point) -> ClickInput {
+    ClickInput {
+        target: ActionTarget::Window {
+            pid: window.pid,
+            window_id: window.id,
+        },
+        position: ClickPosition::Coordinates {
+            x: point.x,
+            y: point.y,
+        },
+        delivery_mode: InputDeliveryMode::Background,
+        button: Some(ClickButton::Left),
+        count: Some(1),
+        session: None,
+    }
+}
+
 fn changed(before: &image::RgbImage, after: &image::RgbImage, point: Point) -> bool {
     let (x, y) = (point.x as u32, point.y as u32);
     let mut diff = 0;
@@ -263,6 +267,35 @@ fn changed(before: &image::RgbImage, after: &image::RgbImage, point: Point) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_click_uses_window_identity_and_unscaled_screenshot_pixels() {
+        let window = Window {
+            pid: 37,
+            id: 123,
+            app: "Brave Browser".into(),
+            title: "神姬計劃X".into(),
+            bundle_id: Some("com.brave.Browser".into()),
+            bounds: [60., 75., 1440., 900.],
+        };
+        let point = Point {
+            x: 1877.75,
+            y: 1366.5,
+        };
+        let input = click_input(&window, point);
+        assert!(matches!(
+            input.target,
+            ActionTarget::Window {
+                pid: 37,
+                window_id: 123
+            }
+        ));
+        assert!(matches!(input.position, ClickPosition::Coordinates { x, y }
+            if x == point.x && y == point.y));
+        assert!(matches!(input.delivery_mode, InputDeliveryMode::Background));
+        assert!(matches!(input.button, Some(ClickButton::Left)));
+        assert_eq!(input.count, Some(1));
+    }
 
     #[test]
     fn local_evidence_ignores_unrelated_changes_and_clips_to_edges() {

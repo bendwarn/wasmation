@@ -14,7 +14,7 @@ main {
   grid-template-rows: auto auto minmax(0,1fr) auto;
   -webkit-user-select: none;
 }
-header, .targets, .actions, .brand, .bar, .meta, footer, .facts, .legend {
+header, .targets, .actions, .brand, .bar, .meta, footer, .facts {
   display: flex;
   align-items: center;
 }
@@ -123,49 +123,16 @@ textarea {
   container-type: size;
   overflow: hidden;
 }
-.empty { color: #747d80; }
+.empty { display: grid; justify-items: center; gap: 9px; color: #657478; font-size: 13px; }
+.empty strong { font-size: 16px; color: #34474d; }
+.empty svg { width: 47px; color: #879397; margin-bottom: 4px; }
 .shot { position:relative; container-type:inline-size; box-shadow: 0 6px 24px #18272d1a; }
 .shot img { width:100%; height:100%; display:block; }
-.mock {
-  position:absolute;
-  inset:0;
-  color:#f8f3e9;
-  border-radius:9px;
-  background:linear-gradient(125deg,#293b49,#19252f);
-  overflow:hidden;
-}
-.mock strong,.slot,.mark {
+.mark {
   position:absolute;
   transform:translate(-50%,-50%);
   display:grid;
   place-items:center;
-}
-.mock strong { font-size: 3cqw; letter-spacing:.2cqw; color: #edd4a7; }
-.slot {
-  border:1px solid #70869175;
-  border-radius: 1cqw;
-  background:#92a8b31a;
-  width:7.4%;
-  aspect-ratio: 1;
-}
-.mock svg { width:60%; fill:#839daa; }
-.slot:nth-child(3n) svg { fill: #c4b08a; }
-.slot:nth-child(4n) svg { fill: #87b4ae; transform:scaleX(-1); }
-.specimen {
-  position:absolute;
-  top: 12%;
-  right: 6%;
-  width: 30%;
-  height: 54%;
-  display:grid;
-  place-items:center;
-  border-radius: 2cqw;
-  border: 1px solid #b6cad632;
-  background: radial-gradient(#c8ae7a35,transparent 80%);
-}
-.specimen svg { fill: #e7ce9f; }
-.legend { position: absolute; left: 5%; right: 6%; bottom: 10%; border-top: 1px solid #a2acb73d; padding-top: 3cqw; justify-content: space-between; font-size: 2.6cqw; color:#afc0cc; }
-.mark {
   width: clamp(18px,4.9cqw,30px);
   aspect-ratio:1;
   border: 1.5px solid white;
@@ -213,7 +180,8 @@ footer.error, footer.error b { color:#ac2b1d; }
 }
 .permission-note { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 5px 12px; align-items: center; color: #526264; }
 .permission-note strong { color: #233236; }
-.local-note, .granted { color: #146d60; white-space: nowrap; }
+.grant-hint { flex-basis: 100%; color: #7a3b22; }
+.granted { color: #146d60; white-space: nowrap; }
 .permission-panel button { height: 30px; padding: 0 11px; font-size: 13px; }
 .permission-panel .grant { border-color: #e0b5a6; color: #983b1e; }
 .permission-panel .grant:hover { background: #fff3ed; }

@@ -3,7 +3,7 @@ use crate::permissions::{Access, Permission as Pane, Usage};
 use crate::{
     cache_dir, compiler,
     planner::{Point, Runtime},
-    run::{Cancel, Demo, DesktopDriver, Frame, Job, Mode, Progress, Source},
+    run::{Cancel, DesktopDriver, Frame, Job, Mode, Progress, Source},
 };
 use anyhow::{Context, Result, bail, ensure};
 #[cfg(not(feature = "desktop"))]
@@ -21,7 +21,7 @@ use std::{
 #[command(
     name = "rustomation",
     version,
-    about = "編譯 Rust 自動化腳本，在模擬或指定視窗中執行"
+    about = "編譯 Rust 自動化腳本，預覽或點擊指定的 macOS 視窗"
 )]
 struct Cli {
     /// 以 JSON 輸出結果，進度與錯誤寫入 stderr
@@ -48,9 +48,6 @@ enum Action {
         /// 僅預覽實際視窗
         #[arg(long, requires = "script")]
         preview: bool,
-        /// 模擬執行，無需桌面權限
-        #[arg(long, requires = "script")]
-        demo: bool,
         #[arg(long, value_enum, conflicts_with = "request")]
         open: Option<Pane>,
         /// 要求權限並開啟第一個仍缺少的設定頁
@@ -63,22 +60,17 @@ enum Action {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// 預覽點位，優先採用腳本 target()，未宣告時使用模擬視窗
+    /// 預覽指定視窗或本機圖片的點位，不送出點擊
     Preview {
         /// .rs 或 .wasm，省略時使用內建的 18 格腳本
         script: Option<PathBuf>,
-        #[arg(long, conflicts_with_all = ["window", "demo"])]
-        image: Option<PathBuf>,
-        /// 略過自動選窗，使用模擬視窗
         #[arg(long, conflicts_with = "window")]
-        demo: bool,
+        image: Option<PathBuf>,
         #[arg(long, value_name = "ID")]
         window: Option<u64>,
     },
-    /// 依腳本 target() 操作唯一相符的視窗，或明確指定 --demo / --window
+    /// 實際點擊腳本 target() 唯一相符的視窗或指定的 --window
     Run(RunArgs),
-    /// 使用模擬視窗執行腳本，不操作桌面
-    Demo { script: Option<PathBuf> },
     #[cfg(feature = "desktop")]
     /// 開啟 Dioxus 桌面介面
     Gui,
@@ -99,11 +91,7 @@ struct WindowArgs {
 #[derive(Args)]
 struct RunArgs {
     /// .rs 或 .wasm，省略時使用內建的 18 格腳本
-    #[arg(required_unless_present_any = ["demo", "window"])]
     script: Option<PathBuf>,
-    /// 僅模擬點擊
-    #[arg(long, conflicts_with = "window")]
-    demo: bool,
     /// 依照 windows 列出的 ID 對該視窗實際點擊
     #[arg(long, value_name = "ID")]
     window: Option<u64>,
@@ -118,14 +106,10 @@ enum Pane {
 
 fn parse(mut args: Vec<OsString>) -> std::result::Result<Cli, clap::Error> {
     // Compatibility with the first desktop build's flag-only diagnostics.
-    if let Some(arg) = args.get(1) {
-        if arg == "--demo" {
-            args[1] = "demo".into();
-        } else if arg == "--preview" {
-            args[1] = "preview".into();
-            if args.len() > 2 && args[2] != "--json" {
-                args.insert(2, "--image".into());
-            }
+    if args.get(1).is_some_and(|arg| arg == "--preview") {
+        args[1] = "preview".into();
+        if args.len() > 2 && args[2] != "--json" {
+            args.insert(2, "--image".into());
         }
     }
     Cli::try_parse_from(args)
@@ -151,26 +135,16 @@ pub fn run() -> Result<()> {
         Some(Action::Permissions {
             script,
             preview,
-            demo,
             open,
             request,
-        }) => permissions(script.as_deref(), preview, demo, open, request, json),
+        }) => permissions(script.as_deref(), preview, open, request, json),
         Some(Action::Build { script, output }) => build(&script, output, json),
         Some(Action::Preview {
             script,
             image,
-            demo,
             window,
-        }) => execute(Mode::Preview, script, image, window, demo, json),
-        Some(Action::Run(args)) => execute(
-            Mode::Execute,
-            args.script,
-            None,
-            args.window,
-            args.demo,
-            json,
-        ),
-        Some(Action::Demo { script }) => execute(Mode::Execute, script, None, None, true, json),
+        }) => execute(Mode::Preview, script, image, window, json),
+        Some(Action::Run(args)) => execute(Mode::Execute, args.script, None, args.window, json),
     }
 }
 
@@ -294,7 +268,6 @@ fn windows(args: WindowArgs, json: bool) -> Result<()> {
 fn permissions(
     script: Option<&Path>,
     preview: bool,
-    demo: bool,
     open: Option<Pane>,
     request: bool,
     json: bool,
@@ -305,22 +278,12 @@ fn permissions(
             Runtime::new()?.validate_interface(bytes)?;
         }
         let usage = Usage::inspect(&src)?;
-        let operation = if demo {
-            "demo"
-        } else if preview {
-            "preview"
+        let operation = if preview { "preview" } else { "run" };
+        let required = usage.live(if preview {
+            Mode::Preview
         } else {
-            "run"
-        };
-        let required = if demo {
-            Access::default()
-        } else {
-            usage.live(if preview {
-                Mode::Preview
-            } else {
-                Mode::Execute
-            })
-        };
+            Mode::Execute
+        });
         let missing = required.missing(Access::current());
         let complete = usage.anchor && usage.plan;
         if json {
@@ -334,31 +297,27 @@ fn permissions(
             if !complete {
                 println!("未完整辨識 anchor_text() 和 plan()，以下僅列出可推斷的需求。");
             }
-            if demo {
-                println!("模擬執行不需要桌面權限。");
-            } else {
+            println!(
+                "{}",
+                if preview {
+                    "實際視窗預覽"
+                } else {
+                    "實際視窗執行"
+                }
+            );
+            for p in required.items() {
+                let status = if missing.items().any(|m| m == p) {
+                    "未允許"
+                } else {
+                    "已允許"
+                };
+                println!("{}　{status}　{}", p.name(), p.reason());
+            }
+            for p in missing.items() {
                 println!(
-                    "{}",
-                    if preview {
-                        "實際視窗預覽"
-                    } else {
-                        "實際視窗執行"
-                    }
+                    "rustomation permissions --open {}",
+                    p.key().replace('_', "-")
                 );
-                for p in required.items() {
-                    let status = if missing.items().any(|m| m == p) {
-                        "未允許"
-                    } else {
-                        "已允許"
-                    };
-                    println!("{}　{status}　{}", p.name(), p.reason());
-                }
-                for p in missing.items() {
-                    println!(
-                        "rustomation permissions --open {}",
-                        p.key().replace('_', "-")
-                    );
-                }
             }
         }
         return Ok(());
@@ -400,14 +359,7 @@ fn windows(_: WindowArgs, _: bool) -> Result<()> {
     bail!("視窗操作需要 macOS")
 }
 #[cfg(not(target_os = "macos"))]
-fn permissions(
-    _: Option<&Path>,
-    _: bool,
-    _: bool,
-    _: Option<Pane>,
-    _: bool,
-    _: bool,
-) -> Result<()> {
+fn permissions(_: Option<&Path>, _: bool, _: Option<Pane>, _: bool, _: bool) -> Result<()> {
     bail!("系統權限需要 macOS")
 }
 
@@ -416,7 +368,6 @@ fn execute(
     script: Option<PathBuf>,
     image: Option<PathBuf>,
     window: Option<u64>,
-    force_demo: bool,
     json: bool,
 ) -> Result<()> {
     let job = Job {
@@ -431,20 +382,17 @@ fn execute(
         }
     })?;
     let mut picture;
-    let mut demo = Demo;
     #[cfg(target_os = "macos")]
     let (desktop, target, mut live);
     let driver: &mut dyn DesktopDriver = if let Some(path) = image {
+        ensure!(mode == Mode::Preview, "圖片只支援預覽");
         picture =
             Picture(fs::read(&path).with_context(|| format!("無法讀取圖片 {}", path.display()))?);
         &mut picture
-    } else if force_demo || (mode == Mode::Preview && window.is_none() && prepared.target.is_none())
-    {
-        &mut demo
     } else {
         ensure!(
             window.is_some() || prepared.target.is_some(),
-            "腳本未宣告 target()，請指定 --demo 或 --window ID"
+            "腳本未宣告 target()，請指定 --window ID"
         );
         #[cfg(target_os = "macos")]
         {
@@ -490,15 +438,14 @@ fn execute(
     })?;
     let p = plan.context("腳本未回傳計畫")?;
     let f = &p.frame;
-    let simulated = mode == Mode::Execute && window.is_none();
-    let clicks = if simulated { 0 } else { completed };
+
     if json {
         let points: Vec<_> = p.points.iter().map(|p| json!({"x":p.x,"y":p.y})).collect();
         println!(
             "{}",
-            json!({"window":window,"mode":if mode==Mode::Preview {"preview"} else if simulated {"demo"} else {"run"},
+            json!({"window":window,"mode":if mode==Mode::Preview {"preview"} else {"run"},
             "label":p.label,"width":f.width,"height":f.height,"anchor":{"x":f.anchor.x,"y":f.anchor.y},
-            "points":points,"completed":completed,"clicks":clicks})
+            "points":points,"completed":completed,"clicks":completed})
         );
     } else {
         println!(
@@ -511,11 +458,7 @@ fn execute(
         for (i, pt) in p.points.iter().enumerate() {
             println!("{}  {:.1}, {:.1}", i + 1, pt.x, pt.y);
         }
-        if simulated {
-            println!("模擬 {completed} 次，真實點擊 0 次");
-        } else {
-            println!("已確認點擊 {clicks} 次");
-        }
+        println!("已確認點擊 {completed} 次");
     }
     Ok(())
 }
@@ -563,34 +506,43 @@ mod tests {
     }
 
     #[test]
-    fn supports_script_selection_and_exclusive_overrides() {
+    fn runs_use_a_script_or_explicit_window() {
+        assert!(matches!(
+            command("run"),
+            Ok(Action::Run(RunArgs {
+                script: None,
+                window: None
+            }))
+        ));
         assert!(matches!(
             command("run script.rs"),
             Ok(Action::Run(RunArgs {
-                window: None,
-                demo: false,
-                ..
+                script: Some(_),
+                window: None
             }))
         ));
-        assert!(command("run").is_err());
-        assert!(command("run script.rs --window 42 --demo").is_err());
         assert!(command("run script.rs --image anything.png").is_err());
-        assert!(matches!(
-            command("run script.rs --demo"),
-            Ok(Action::Run(RunArgs {
-                window: None,
-                demo: true,
-                ..
-            }))
-        ));
         assert!(matches!(
             command("run script.wasm --window 42 --json"),
             Ok(Action::Run(RunArgs {
                 window: Some(42),
-                demo: false,
                 ..
             }))
         ));
+    }
+
+    #[test]
+    fn removed_execution_flags_cannot_fall_through_to_real_clicks() {
+        for line in [
+            "demo",
+            "--demo",
+            "run --demo",
+            "run script.rs --demo",
+            "preview --demo",
+            "permissions a.rs --demo",
+        ] {
+            assert!(command(line).is_err(), "{line}");
+        }
     }
 
     #[test]
@@ -610,10 +562,6 @@ mod tests {
                 window: Some(42),
                 ..
             })
-        ));
-        assert!(matches!(
-            command("--demo"),
-            Ok(Action::Demo { script: None })
         ));
     }
 
@@ -656,7 +604,6 @@ mod tests {
         assert!(command("permissions script.rs --request").is_err());
         assert!(command("permissions script.rs --open screen-recording").is_err());
         assert!(command("permissions --demo").is_err());
-        assert!(command("permissions a.rs --demo --json").is_ok());
         assert!(command("permissions a.wasm --preview").is_ok());
     }
 }

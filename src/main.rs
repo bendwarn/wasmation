@@ -20,7 +20,7 @@ use std::path::PathBuf;
 fn cache_dir() -> Result<PathBuf> {
     Ok(dirs::cache_dir()
         .context("找不到使用者快取目錄")?
-        .join("dev.bendwarn.automation"))
+        .join("dev.bendwarn.rustomation"))
 }
 
 fn main() -> Result<()> {

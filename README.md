@@ -1,6 +1,8 @@
 # Rustomation
 
-用 Rust 寫點擊規則，在 Dioxus Desktop 裡編輯、預覽和執行。宿主把單一 `.rs` 編譯成 WASM 元件，用 Wasmtime 算出點位，再交給內嵌的 Cua Driver 操作指定視窗。第一版在 Apple Silicon Mac 上開發，預設使用模擬視窗。
+用 Rust 寫點擊規則，在 Dioxus Desktop 裡編輯、預覽和執行。宿主把單一 `.rs` 編譯成 WASM 元件，用 Wasmtime 算出點位，再交給內嵌的 Cua Driver 操作指定視窗。第一版在 Apple Silicon Mac 上開發。
+
+**「執行點擊」和 `rustomation run` 都會操作真實視窗。** 內建腳本會尋找標題包含「神姬計劃X」的 Brave 視窗。第一次使用請先看[桌面版授權及點位核對](#使用-dioxus-桌面版)。只想檢查點位時，用「預覽」或 `rustomation preview`。
 
 ## 安裝 CLI
 
@@ -10,8 +12,7 @@
 rustup target add wasm32-wasip2
 cargo install --path . --locked --no-default-features
 rustomation --help
-rustomation preview
-rustomation run --demo
+rustomation permissions
 ```
 
 安裝後可從任意目錄使用 `rustomation`。只載入預先編譯好的 WASM 時可省略 `rustup target add`。省略安裝指令的 `--no-default-features` 會一併編入 Dioxus，使用 `rustomation gui` 或直接執行 `rustomation` 即可啟動桌面版。這是本機 Cargo 套件，依賴未上架的 Cua Git crates，尚未發布到 crates.io。
@@ -21,9 +22,10 @@ rustomation run --demo
 ```sh
 rustomation build script/click_beast_grid.rs -o /tmp/grid.wasm
 rustomation preview /tmp/grid.wasm --json
-rustomation run /tmp/grid.wasm --demo
 rustomation preview script/click_beast_grid.rs --image /path/to/weapon.png
 ```
+
+第二行會擷取腳本指定的視窗，需要螢幕錄製權限。第三行只讀取指定的本機截圖，不查詢視窗，也不會送出點擊。
 
 `build` 驗證 WIT 後才會寫入輸出檔，預設與原始碼同名並改用 `.wasm` 副檔名。`preview` 和 `run` 都可以直接提供 `.rs` 或 `.wasm`，省略時使用內建的 18 格腳本。加上 `--json` 會將結果寫入標準輸出，進度與錯誤寫到標準錯誤。失敗會回傳非零結束碼。
 
@@ -53,21 +55,20 @@ pub fn target() -> WindowSelector {
 `WindowSelector` 已由腳本範本提供。也能直接寫 `WindowSelector::new().app("Brave Browser").title_contains("神姬計劃X")`。執行時 `bundle_id` 或 `app` 至少指定一個，採完整比對，`title_contains` 是選填的連續子字串。這些比對都區分大小寫，所有條件必須同時成立。只匹配目前顯示的視窗標題，無法核實網址或搜尋未選取的分頁。
 
 ```sh
-rustomation preview my_script.rs --demo
 rustomation preview my_script.rs
 ```
 
-有 `target()` 時，第二行會預覽唯一符合的實際視窗。確認後使用 `rustomation run my_script.rs` 會重新查找並直接點擊。沒有符合的視窗或符合多個都會停止。手動指定 `--window` 可解決多筆相符的情形，指定的視窗仍須符合腳本條件。舊腳本及舊 WASM 沒有條件時，預覽預設模擬，執行必須指定 `--demo` 或 `--window`。
+有 `target()` 時，預覽會尋找唯一符合的實際視窗。找不到或同時找到多個就會停止。可以用 `--window` 指定其中一個，該視窗仍須符合腳本條件。沒有 `target()` 的腳本或舊版 WASM 需要手動選窗，CLI 請指定 `--window ID`。用 `--image` 預覽圖片時不適用選窗條件。
 
-在桌面版按「重新整理」，搜尋後從選單選取視窗。右側預覽區會顯示可複製的程式碼。貼到編輯器後選「依腳本選窗 · 實際視窗」，按「預覽」核對目標。搜尋框只篩選選單，不會修改腳本條件。
+在桌面版按「重新整理」，搜尋後從選單選取視窗。右側預覽區會顯示可複製的程式碼。貼到編輯器後選「依腳本選窗 · target()」，按「預覽」核對目標。搜尋框只篩選選單，不會修改腳本條件。
 
 ### 先看腳本需要哪些權限
 
-桌面版在開啟和修改 Rust 腳本時，會更新上方的「實際視窗權限」。已允許的項目會打勾，缺少的項目可直接點進系統設定。即使選擇模擬視窗，仍能預先看到實際操作的需求。返回 App 時會自動重查，也能按「重新檢查」。
+桌面版在開啟和修改 Rust 腳本時，會更新上方的「實際視窗權限」。已允許的項目會打勾，缺少的項目可直接點進系統設定。若預覽因權限不足而中止，權限列會先顯示這次預覽所缺的項目。返回 App 時會自動重查，也能按「重新檢查」。
 
 | 工作 | 依據 | 需要的 macOS 桌面權限 |
 |---|---|---|
-| 編譯、模擬、用現有圖片預覽、查詢 App | 無需擷取或操作桌面 | 無 |
+| 編譯、用現有圖片預覽、查詢 App | 無需擷取或操作桌面 | 無 |
 | 列出視窗、依 `target()` 選窗 | 讀取視窗標題 | 螢幕錄製 |
 | 預覽實際視窗 | 擷取畫面並尋找 `anchor_text()` | 螢幕錄製 |
 | 在實際視窗執行 | 定位後依 `plan()` 送出點擊 | 螢幕錄製、輔助使用 |
@@ -75,7 +76,6 @@ rustomation preview my_script.rs
 ```sh
 rustomation permissions script/click_beast_grid.rs
 rustomation permissions script/click_beast_grid.rs --preview --json
-rustomation permissions script/click_beast_grid.rs --demo
 rustomation permissions /tmp/grid.wasm --json
 ```
 
@@ -98,29 +98,39 @@ macOS 可能把 CLI 權限歸在啟動它的終端機。可以用 `rustomation p
 rustomation preview --window 1234
 ```
 
-確認點位後執行 `rustomation run --window 1234` 會直接點擊真實視窗。兩次 CLI 呼叫各自重新定位，不保留前一次預覽的狀態。執行時按 Ctrl+C 可中止，已送出的事件無法撤回。CLI 不接受同時指定 `--demo` 和 `--window`。
+確認點位後執行 `rustomation run --window 1234`，或使用腳本自動選窗的 `rustomation run my_script.rs`，會直接點擊真實視窗。兩次 CLI 呼叫各自重新定位，不保留前一次預覽的狀態。執行時按 Ctrl+C 可中止，已送出的事件無法撤回。舊版的 `--demo` 參數會報錯退出。
 
 ## 使用 Dioxus 桌面版
 
-如果本機已經打包，直接開啟 `dist/Automation.app`。從 Git 建置時先安裝 Xcode Command Line Tools 和 Rust 工具鏈。本機驗證過 Rust 1.96.0。首次建置需要網路下載相依套件。
+如果已經打包，直接開啟 `dist/Rustomation.app`。從原始碼建置需要 Xcode Command Line Tools 和 Rust 工具鏈。本機驗證過 Rust 1.96.0。首次建置需要網路下載相依套件。
 
 ```sh
 rustup target add wasm32-wasip2
-cargo run --locked
+./scripts/bundle-macos.sh
+open dist/Rustomation.app
 ```
 
-1. 保持「模擬視窗」，直接按「預覽」。右側會在武器欄顯示 18 個點，底部顯示 `0 / 18`。
-2. 按「模擬執行」，點位會依序變綠。中途按「停止」可取消後續操作。模擬模式不需要 macOS 桌面權限。
-3. 將範例的 `ROWS: u32 = 3` 改成 `ROWS: u32 = 2`，按「更新預覽」。應只剩 12 個點，桌面程式不需重編。用「另存」保留修改，關閉 App 前記得存檔。
+### 在系統設定中開啟哪個開關
 
-「開啟」可載入[格子點擊腳本](script/click_beast_grid.rs)，或符合 [click-script WIT](guest/wit/desktop.wit) 的 `.wasm` 元件。Rust 腳本需要 `anchor_text()` 和 `plan(...)`，一般只提供 `main()` 的程式無法直接使用。載入現成元件可以略過 Cargo。
+按 App 上方的權限按鈕，在「隱私權與安全性」中找 **Rustomation** 那一列，打開右側開關。只做預覽時只需第一項。
 
-## 操作實際視窗
+| App 按鈕 | 這台 Mac 的設定頁 | 要打開的開關 |
+|---|---|---|
+| 螢幕錄製 ↗ | 螢幕與系統錄音 | 上半部「螢幕與系統錄音」的 Rustomation.app。下半部「僅限系統錄音」只允許音訊。 |
+| 輔助使用 ↗ | 裝置控制和資料取用 | Rustomation.app |
 
-1. 建議先執行 `./scripts/bundle-macos.sh`，固定從 `dist/Automation.app` 啟動。此腳本產生供本機測試的開發版，預設使用 ad hoc 簽章。可用環境變數 `CODESIGN_IDENTITY` 指定簽章身分。重編或改簽 App 可能需要重新授權。
-2. 按權限列中缺少的「螢幕錄製 ↗」或「輔助使用 ↗」，在各自的系統設定頁允許 Automation。若未列出，按「＋」加入 `dist/Automation.app`。必要時重開 App。按「重新整理」後，在上方選擇目標視窗。修改腳本沿用宿主的權限。
-3. 先用「預覽」核對截圖和點位。範例用「武器」中心左移 60、下移 245 像素作為第一格，間距為 249 像素。這些數值取自原本的畫面比例，改變縮放後需要重新校準。
-4. **「執行點擊」會直接操作選定的真實視窗。** 未曾預覽時可直接執行。有預覽後再修改程式或更換目標，需先更新預覽。執行時會重新定位，若視窗身分改變或點位變動超過 1 像素就停止並顯示新計畫。
+如果清單中沒有 Rustomation，按「＋」，用 ⌘⇧G 輸入專案內 `dist/Rustomation.app` 的完整路徑，加入後打開開關。回到 App 按「重新檢查」，若 macOS 提示需要重新開啟，請照提示操作。
+
+這版使用新的 Bundle ID `dev.bendwarn.rustomation`。即使已授權舊版，也請核對這兩項。只改腳本可沿用宿主的權限。打包腳本預設使用 ad hoc 簽章，可設定 `CODESIGN_IDENTITY` 指定簽章身分。重編或改簽 App 後可能需要重新授權。
+
+### 核對與點擊格子
+
+1. 在 Brave 顯示「神姬計劃X」的背包格子頁，保持「武器」標籤可見。保留「依腳本選窗 · target()」，或按「重新整理」指定目標視窗。
+2. 按「預覽」，核對視窗、目前分頁和 6 × 3 個編號。第一格在「武器」中心左移 60、下移 245 像素處，格距 249 像素。變更縮放後若標記偏移，請先重新校準。
+3. 第一次只想測試左上角那一格，可先在編輯器把 `ROWS` 和 `COLUMNS` 都改成 `1`，按「更新預覽」確認只有一個點。按「範例」或重新啟動 App 會載入原始 18 格腳本。若需要重啟，請先用「另存」保留修改，重啟後再開啟單格檔。
+4. **「執行點擊」會直接操作目前目標。** 未曾預覽也能執行。預覽後若修改腳本或切換目標，請先更新預覽。執行時會重新定位，若視窗身分改變或點位變動超過 1 像素就停止並顯示新計畫。中途可按「停止」。範例不會按遊戲的「確定」。
+
+「開啟」可載入[格子點擊腳本](script/click_beast_grid.rs)，或符合 [click-script WIT](guest/wit/desktop.wit) 的 `.wasm` 元件。Rust 腳本需要 `anchor_text()` 和 `plan(...)`，一般只提供 `main()` 的程式無法直接使用。用「另存」保留修改。載入現成元件可以略過 Cargo。
 
 只要求背景派送。視窗失效、座標越界或結果不明時會停止，不會自動重試或改用前景點擊。已送出的事件無法撤回。當 Cua 無法提供確定結果，宿主用點擊附近的影像變化作為輔助判斷，動畫也可能造成誤判。**Brave 真實視窗的背景點擊尚待驗證。**
 
@@ -128,7 +138,7 @@ cargo run --locked
 
 - 只執行自己信任的程式碼。編譯會呼叫本機的 Cargo 和 rustc，原始碼在編譯時可使用 Rust 的檔案讀取巨集。WASM 的執行限制從載入元件才開始生效。
 - 宿主只傳入文字中心和截圖尺寸，每次使用新的 Wasmtime Store。每個線性記憶體上限 32 MiB，每次執行有 500 萬單位的 fuel。點位必須落在畫面內，最多 256 個，不可重複。
-- 編譯時使用的原始碼副本、建置目錄與成功載入的 WASM 快取位於 `~/Library/Caches/dev.bendwarn.automation/`。本機截圖、建置結果和 App 不納入 Git。
+- 編譯時使用的原始碼副本、建置目錄與成功載入的 WASM 快取位於 `~/Library/Caches/dev.bendwarn.rustomation/`。本機截圖、建置結果和 App 不納入 Git。
 
 ## 開發驗證
 
@@ -139,8 +149,8 @@ cargo test --locked
 cargo test --locked --no-default-features
 cargo clippy --locked --all-targets -- -D warnings
 cargo clippy --locked --no-default-features --all-targets -- -D warnings
-cargo run --locked -- preview
-cargo run --locked -- run --demo
+cargo clippy --locked --manifest-path guest/Cargo.toml --target wasm32-wasip2 -- -D warnings
+cargo run --locked -- permissions script/click_beast_grid.rs --preview
 cargo run --locked -- preview --image /path/to/weapon.png
 ```
 

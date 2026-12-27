@@ -15,14 +15,20 @@ impl Job {
 
 #[derive(Default)]
 struct Recorder {
+    window: Option<Window>,
     sent: Vec<Point>,
     invalid_after: Option<usize>,
     uncertain: bool,
 }
 
 impl DesktopDriver for Recorder {
+    fn window(&self) -> Option<&Window> {
+        self.window.as_ref()
+    }
+
     fn locate(&mut self, label: &str) -> Result<Frame> {
-        Demo.locate(label)
+        ensure!(label == "武器", "unexpected label");
+        Ok(test_frame())
     }
 
     fn check_target(&mut self) -> Result<()> {
@@ -50,7 +56,7 @@ fn two_points() -> Arc<Preview> {
     Arc::new(Preview {
         window: None,
         label: "武器".into(),
-        frame: Demo.locate("武器").unwrap(),
+        frame: test_frame(),
         points: vec![Point { x: 0., y: 0. }, Point { x: 10., y: 10. }],
     })
 }
@@ -130,7 +136,7 @@ fn lost_window_or_uncertain_delivery_ends_the_run_without_retry() {
 #[test]
 fn rejects_wrong_component_and_unknown_label() {
     assert!(Runtime::new().unwrap().load(b"not wasm").is_err());
-    assert!(Demo.locate("找不到").is_err());
+    assert!(Recorder::default().locate("找不到").is_err());
 }
 
 #[test]
@@ -139,7 +145,18 @@ fn rust_wasm_roundtrip_cache_diagnostics_and_fuel() -> Result<()> {
     let cache = dir.path();
     let runtime = Runtime::new()?;
     let mut job = sample_job();
-    let mut driver = Recorder::default();
+    let target = Window {
+        pid: 37,
+        id: 123,
+        app: "Brave Browser".into(),
+        title: "神姬計劃X - Johren".into(),
+        bundle_id: Some("com.brave.Browser".into()),
+        bounds: [0., 0., 1440., 900.],
+    };
+    let mut driver = Recorder {
+        window: Some(target.clone()),
+        ..Default::default()
+    };
 
     job.mode = Mode::Preview;
     let mut prior = None;
@@ -149,10 +166,16 @@ fn rust_wasm_roundtrip_cache_diagnostics_and_fuel() -> Result<()> {
         }
     })?;
     assert!(driver.sent.is_empty());
+    assert_eq!(prior.as_ref().unwrap().window.as_ref(), Some(&target));
     assert_eq!(prior.as_ref().unwrap().points.len(), 18);
     let artifact = compiler::build(cache, compiler::EXAMPLE, &job.cancel)?;
     assert!(artifact.cached);
-    assert!(runtime.load(&artifact.bytes)?.target.is_none());
+    let rule = runtime
+        .load(&artifact.bytes)?
+        .target
+        .context("missing Brave target")?;
+    assert_eq!(rule.bundle_id.as_deref(), Some("com.brave.Browser"));
+    assert_eq!(rule.title_contains.as_deref(), Some("神姬計劃X"));
 
     job.mode = Mode::Execute;
     job.prior = prior;
@@ -170,7 +193,20 @@ fn rust_wasm_roundtrip_cache_diagnostics_and_fuel() -> Result<()> {
     let err = job.run(&runtime, cache, &mut driver, |_| {}).unwrap_err();
     assert!(err.to_string().contains("已變更"));
 
+    // A manual window choice must still satisfy the compiled selector even
+    // when there is no previous preview to compare against.
     job.prior = None;
+    driver.window.as_mut().unwrap().title = "Other tab".into();
+    job.source = Source::Rust(compiler::EXAMPLE.into());
+    let err = job.run(&runtime, cache, &mut driver, |_| {}).unwrap_err();
+    assert!(err.to_string().contains("target()"));
+    assert!(driver.sent.is_empty());
+    driver.window = None;
+    let err = job.run(&runtime, cache, &mut driver, |_| {}).unwrap_err();
+    assert!(err.to_string().contains("實際視窗"));
+    assert!(driver.sent.is_empty());
+    driver.window = Some(target);
+
     job.source = Source::Rust("pub fn broken() { missing_fn() }".into());
     let err = job.run(&runtime, cache, &mut driver, |_| {}).unwrap_err();
     assert!(err.to_string().contains("第 1 行"));

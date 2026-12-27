@@ -3,7 +3,7 @@
 use crate::{
     cache_dir,
     planner::Runtime,
-    run::{Demo, Job, Progress, Target, Window},
+    run::{Job, Progress, Target, Window},
 };
 use anyhow::Result;
 use std::sync::mpsc;
@@ -74,7 +74,6 @@ impl Worker {
         };
         let prepared = job.prepare(rt, &cache, report)?;
         match target {
-            Target::Demo => job.run_prepared(prepared, &mut Demo, report),
             #[cfg(target_os = "macos")]
             Target::Script => {
                 let rule = prepared.target.as_ref().ok_or_else(|| {

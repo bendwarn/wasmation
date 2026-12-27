@@ -125,7 +125,7 @@ impl fmt::Display for Missing {
             .join("」和「");
         write!(
             f,
-            "請為 Automation 或啟動 CLI 的終端機開啟「{names}」。若未列出，按「＋」加入後重新檢查。"
+            "請為 Rustomation 或啟動 CLI 的終端機開啟「{names}」。若未列出，按「＋」加入後重新檢查。"
         )
     }
 }

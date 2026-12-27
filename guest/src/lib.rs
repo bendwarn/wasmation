@@ -36,6 +36,10 @@ impl Default for WindowSelector {
 
 mod defaults {
     pub use super::WindowSelector;
+    #[allow(
+        dead_code,
+        reason = "Only scripts without their own target() use the fallback"
+    )]
     pub fn target() -> WindowSelector {
         WindowSelector::new()
     }
