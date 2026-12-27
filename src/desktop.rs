@@ -12,24 +12,71 @@ use cua_driver_contract::{
 use cua_driver_sdk::CuaDriver;
 use std::{sync::Arc, time::Duration};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    Accessibility,
+    ScreenRecording,
+}
+
+impl Permission {
+    pub fn open(self) -> Result<()> {
+        let url = match self {
+            Self::Accessibility => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            Self::ScreenRecording => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+        };
+        let exit = std::process::Command::new("/usr/bin/open")
+            .arg(url)
+            .status()
+            .context("無法開啟系統設定")?;
+        ensure!(exit.success(), "請手動開啟「系統設定」的「隱私權與安全性」");
+        Ok(())
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Accessibility => "輔助使用",
+            Self::ScreenRecording => "螢幕錄製",
+        }
+    }
+}
+
+fn missing_permissions(status: cua_driver_sdk::MacOsPermissionStatus) -> Vec<Permission> {
+    let mut missing = Vec::new();
+    if !status.accessibility {
+        missing.push(Permission::Accessibility);
+    }
+    if !status.screen_recording {
+        missing.push(Permission::ScreenRecording);
+    }
+    missing
+}
+
 pub fn permissions(request: bool) -> Result<()> {
     let status = if request {
         cua_driver_sdk::request_mac_os_permissions()
     } else {
         cua_driver_sdk::current_mac_os_permission_status()
     };
-    let mut missing = Vec::new();
-    if !status.accessibility {
-        missing.push("輔助使用");
+    let missing = missing_permissions(status);
+    if let Some(first) = missing.first() {
+        // macOS may suppress repeated permission prompts. Navigate explicitly
+        // only for a user-initiated request, never while checking a live run.
+        if request {
+            first.open()?;
+        }
+        let names = missing
+            .iter()
+            .map(|p| p.name())
+            .collect::<Vec<_>>()
+            .join("」和「");
+        bail!(
+            "請為 Automation 或啟動 CLI 的終端機開啟「{names}」。如未列出，按「＋」加入，再重新檢查。"
+        );
     }
-    if !status.screen_recording {
-        missing.push("螢幕錄製");
-    }
-    ensure!(
-        missing.is_empty(),
-        "請在系統設定允許「{}」，再重新整理視窗。",
-        missing.join("」和「")
-    );
     Ok(())
 }
 
@@ -178,11 +225,13 @@ impl DesktopDriver for LiveWindow<'_> {
             None => crate::vision::anchor(&bytes, label, width, height)?,
         };
         self.last = Some(image);
+        #[cfg(feature = "desktop")]
         let snap = &state.images[0];
         Ok(Frame {
             width,
             height,
             anchor,
+            #[cfg(feature = "desktop")]
             image: Some(format!(
                 "data:{};base64,{}",
                 snap.mime_type, snap.data_base64
@@ -255,6 +304,28 @@ fn changed(before: &image::RgbImage, after: &image::RgbImage, point: Point) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authorization_opens_only_the_first_missing_pane() {
+        use Permission::*;
+        use cua_driver_sdk::MacOsPermissionStatus;
+        for (accessibility, screen_recording, first) in [
+            (false, false, Some(Accessibility)),
+            (true, false, Some(ScreenRecording)),
+            (false, true, Some(Accessibility)),
+            (true, true, None),
+        ] {
+            assert_eq!(
+                missing_permissions(MacOsPermissionStatus {
+                    accessibility,
+                    screen_recording
+                })
+                .first()
+                .copied(),
+                first
+            );
+        }
+    }
 
     #[test]
     fn local_evidence_ignores_unrelated_changes_and_clips_to_edges() {

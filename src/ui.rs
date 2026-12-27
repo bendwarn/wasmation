@@ -31,6 +31,7 @@ struct Workspace {
     windows: Vec<Window>,
     selected: usize, // 0 is the simulated desktop
     listing: bool,
+    show_settings: bool,
     task: Option<(Mode, Cancel)>,
     preview: Option<Arc<Preview>>,
     edited_during_run: bool,
@@ -49,6 +50,7 @@ impl Default for Workspace {
             windows: Vec::new(),
             selected: 0,
             listing: false,
+            show_settings: false,
             task: None,
             preview: None,
             edited_during_run: false,
@@ -154,6 +156,7 @@ impl Workspace {
         match event {
             Event::Windows(result) => {
                 self.listing = false;
+                self.show_settings = result.is_err();
                 match result {
                     Ok(windows) => {
                         let keep = self
@@ -308,7 +311,14 @@ fn App() -> Element {
             return;
         }
         state.write().listing = true;
-        state.write().notify("正在取得可用視窗…", false);
+        if request_permissions {
+            state.write().show_settings = true;
+            state
+                .write()
+                .notify("正在檢查權限，將開啟第一個尚未授權的設定頁…", false);
+        } else {
+            state.write().notify("正在取得可用視窗…", false);
+        }
         send.call(Command::Windows {
             request_permissions,
         });
@@ -435,6 +445,9 @@ fn App() -> Element {
             }
             footer { class:if ws.error {"error"} else {""}, role:"status",
                 b { "{status}" } span { class:"message", "{ws.message}" }
+                if ws.show_settings {
+                    {permission_links(state, busy)}
+                }
                 if count>0 {
                     div { class:"meter", div { style:"width: {progress}%" } }
                     code {"{ws.completed} / {count}"}
@@ -442,6 +455,25 @@ fn App() -> Element {
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn permission_links(mut state: Signal<Workspace>, busy: bool) -> Element {
+    use crate::desktop::Permission;
+    let mut open = move |pane: Permission| {
+        if let Err(e) = pane.open() {
+            state.write().notify(format!("{e:#}"), true);
+        }
+    };
+    rsx! {
+        button {disabled:busy, onclick:move |_|open(Permission::Accessibility), "輔助使用 ↗"}
+        button {disabled:busy, onclick:move |_|open(Permission::ScreenRecording), "螢幕錄製 ↗"}
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn permission_links(_: Signal<Workspace>, _: bool) -> Element {
+    rsx! {}
 }
 
 fn position(x: f64, y: f64, w: u32, h: u32) -> String {

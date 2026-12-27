@@ -8,7 +8,7 @@ app="$PWD/dist/Automation.app"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 cargo build --locked
 mkdir -p "$app/Contents/MacOS"
-install -m 755 "$CARGO_TARGET_DIR/debug/automation" "$app/Contents/MacOS/Automation"
+install -m 755 "$CARGO_TARGET_DIR/debug/rustomation" "$app/Contents/MacOS/Automation"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

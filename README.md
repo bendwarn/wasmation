@@ -1,8 +1,52 @@
-# Automation
+# Rustomation
 
 用 Rust 寫點擊規則，在 Dioxus Desktop 裡編輯、預覽和執行。宿主把單一 `.rs` 編譯成 WASM 元件，用 Wasmtime 算出點位，再交給內嵌的 Cua Driver 操作指定視窗。第一版在 Apple Silicon Mac 上開發，預設使用模擬視窗。
 
-## 跑第一個範例
+## 安裝 CLI
+
+在專案根目錄執行以下命令。若使用原始碼壓縮檔，請先解壓縮並進入含有 `Cargo.toml` 的目錄。需要 Rust 工具鏈和 Xcode Command Line Tools。首次建置要下載套件與固定版本的 Cua Driver。
+
+```sh
+rustup target add wasm32-wasip2
+cargo install --path . --locked --no-default-features
+rustomation --help
+rustomation preview
+rustomation run --demo
+```
+
+安裝後可從任意目錄使用 `rustomation`。只載入預先編譯好的 WASM 時可省略 `rustup target add`。省略安裝指令的 `--no-default-features` 會一併編入 Dioxus，使用 `rustomation gui` 或直接執行 `rustomation` 即可啟動桌面版。這是本機 Cargo 套件，依賴未上架的 Cua Git crates，尚未發布到 crates.io。
+
+### 執行自己的腳本
+
+```sh
+rustomation build script/click_beast_grid.rs -o /tmp/grid.wasm
+rustomation preview /tmp/grid.wasm --json
+rustomation run /tmp/grid.wasm --demo
+rustomation preview script/click_beast_grid.rs --image /path/to/weapon.png
+```
+
+`build` 驗證 WIT 後才會寫入輸出檔，預設與原始碼同名並改用 `.wasm` 副檔名。`preview` 和 `run` 都可以直接提供 `.rs` 或 `.wasm`，省略時使用內建的 18 格腳本。加上 `--json` 會將結果寫入標準輸出，進度與錯誤寫到標準錯誤。失敗會回傳非零結束碼。
+
+### 從終端機操作真實視窗
+
+```sh
+rustomation permissions
+rustomation permissions --open accessibility
+rustomation permissions --open screen-recording
+rustomation windows --json
+```
+
+這台 Mac 的「輔助使用」權限頁名為「裝置控制和資料取用」，「螢幕錄製」權限頁名為「螢幕與系統錄音」。頁名可能隨 macOS 版本而不同。
+
+macOS 可能把 CLI 權限歸在啟動它的終端機。可以用 `rustomation permissions --request` 觸發系統授權提示。確認兩項權限後，從 `windows` 結果取得目標 ID。以下的 `1234` 請替換成當下的視窗 ID。
+
+```sh
+rustomation preview --window 1234
+```
+
+確認點位後執行 `rustomation run --window 1234` 會直接點擊真實視窗。兩次 CLI 呼叫各自重新定位，不保留前一次預覽的狀態。執行時按 Ctrl+C 可中止，已送出的事件無法撤回。CLI 不接受同時指定 `--demo` 和 `--window`。
+
+## 使用 Dioxus 桌面版
 
 如果本機已經打包，直接開啟 `dist/Automation.app`。從 Git 建置時先安裝 Xcode Command Line Tools 和 Rust 工具鏈。本機驗證過 Rust 1.96.0。首次建置需要網路下載相依套件。
 
@@ -20,7 +64,7 @@ cargo run --locked
 ## 操作實際視窗
 
 1. 建議先執行 `./scripts/bundle-macos.sh`，固定從 `dist/Automation.app` 啟動。此腳本產生供本機測試的開發版，預設使用 ad hoc 簽章。可用環境變數 `CODESIGN_IDENTITY` 指定簽章身分。重編或改簽 App 可能需要重新授權。
-2. 在 App 按「授權」，依 macOS 提示允許「輔助使用」與「螢幕錄製」。必要時重開 App。按「重新整理」後，在上方選擇目標視窗。修改腳本沿用宿主的權限。
+2. 在 App 按「授權」，會開啟第一個缺少的權限設定。也可以按底部「輔助使用 ↗」或「螢幕錄製 ↗」直達各頁，允許 Automation。若未列出，按「＋」加入 `dist/Automation.app`。必要時重開 App。按「重新整理」後，在上方選擇目標視窗。修改腳本沿用宿主的權限。
 3. 先用「預覽」核對截圖和點位。範例用「武器」中心左移 60、下移 245 像素作為第一格，間距為 249 像素。這些數值取自原本的畫面比例，改變縮放後需要重新校準。
 4. **「執行點擊」會直接操作選定的真實視窗。** 未曾預覽時可直接執行。有預覽後再修改程式或更換目標，需先更新預覽。執行時會重新定位，若點位變動超過 1 像素就停止並顯示新計畫。
 
@@ -38,10 +82,12 @@ cargo run --locked
 
 ```sh
 cargo test --locked
+cargo test --locked --no-default-features
 cargo clippy --locked --all-targets -- -D warnings
-cargo run --locked -- --preview
-cargo run --locked -- --demo
-cargo run --locked -- --preview /path/to/weapon.png
+cargo clippy --locked --no-default-features --all-targets -- -D warnings
+cargo run --locked -- preview
+cargo run --locked -- run --demo
+cargo run --locked -- preview --image /path/to/weapon.png
 ```
 
 詳細的循序圖、流程圖、權限和技術選型見[架構文件](WASM_DESKTOP_AUTOMATION.md)。Swift 原始碼保留在 Git 的 `330393f`。目前由 [Rust 版 Vision 辨識](src/vision.rs) 取得「武器」的中心，腳本選取目前分頁的 18 格，包含幻獸或飾品分頁。腳本不會按下「確定」。

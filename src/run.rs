@@ -17,6 +17,7 @@ use std::{
 #[derive(Clone, Default)]
 pub struct Cancel(Arc<AtomicBool>);
 impl Cancel {
+    #[cfg(any(feature = "desktop", test))]
     pub fn request(&self) {
         self.0.store(true, Ordering::Release);
     }
@@ -37,6 +38,7 @@ pub struct Window {
     pub app: String,
     pub bounds: [f64; 4],
 }
+#[cfg(feature = "desktop")]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
     Demo,
@@ -60,6 +62,7 @@ pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub anchor: Point,
+    #[cfg(feature = "desktop")]
     pub image: Option<String>,
 }
 
@@ -105,6 +108,7 @@ impl DesktopDriver for Demo {
             width: 2880,
             height: 1800,
             anchor: Point { x: 300., y: 200. },
+            #[cfg(feature = "desktop")]
             image: None,
         })
     }
