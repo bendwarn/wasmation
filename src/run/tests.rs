@@ -304,3 +304,54 @@ fn cancellation_during_manual_input_prevents_relocating_or_clicking() {
     assert_eq!(driver.locations, 0);
     assert!(driver.sent.is_empty());
 }
+
+#[test]
+fn closing_editor_cancels_build_but_explicit_stop_always_wins() {
+    let pending = Cancel::default();
+    pending.client_closed();
+    assert!(pending.hand_off().is_err());
+    let submitted = Cancel::default();
+    submitted.hand_off().unwrap();
+    submitted.client_closed();
+    assert!(!submitted.requested());
+    submitted.request();
+    assert!(submitted.requested());
+}
+
+#[test]
+fn service_rechecks_received_plan_before_clicking() {
+    let window = Window {
+        pid: 1,
+        id: 2,
+        title: "title".into(),
+        app: "app".into(),
+        bundle_id: None,
+        bounds: [0., 0., 100., 100.],
+    };
+    let mut plan = (*two_points()).clone();
+    plan.window = Some(window.clone());
+    let mut driver = Recorder {
+        window: Some(window),
+        moved: true,
+        ..Default::default()
+    };
+    let cancel = Cancel::default();
+    assert!(
+        cancel
+            .execute_live(&plan, &mut driver, &mut |_| {})
+            .is_err()
+    );
+    driver.moved = false;
+    plan.points[1].x = 9999.;
+    assert!(
+        cancel
+            .execute_live(&plan, &mut driver, &mut |_| {})
+            .is_err()
+    );
+    assert!(driver.sent.is_empty());
+    plan.points[1].x = 10.;
+    cancel
+        .execute_live(&plan, &mut driver, &mut |_| {})
+        .unwrap();
+    assert_eq!(driver.sent.len(), 2);
+}

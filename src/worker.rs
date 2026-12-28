@@ -1,4 +1,4 @@
-//! One worker serializes Cargo, Wasmtime and native window access. Cancellation
+//! One worker serializes Cargo, Wasmtime and service requests. Cancellation
 //! bypasses its queue so a long build cannot block the Stop button.
 use crate::{
     cache_dir,
@@ -10,11 +10,18 @@ use std::sync::mpsc;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 pub enum Command {
+    #[cfg(target_os = "macos")]
+    Permissions,
     Windows,
-    Run { job: Job, target: Target },
+    Run {
+        job: Job,
+        target: Target,
+    },
 }
 
 pub enum Event {
+    #[cfg(target_os = "macos")]
+    Permissions(Result<crate::permissions::Access>),
     Windows(Result<Vec<Window>>),
     Update(Progress),
     Finished(Result<()>),
@@ -27,6 +34,8 @@ pub fn start() -> (mpsc::Sender<Command>, UnboundedReceiver<Event>) {
         let mut worker = Worker::default();
         for command in rx {
             let event = match command {
+                #[cfg(target_os = "macos")]
+                Command::Permissions => Event::Permissions(crate::client::access(false)),
                 Command::Windows => Event::Windows(worker.windows()),
                 Command::Run { job, target } => Event::Finished(worker.run(job, target, &events)),
             };
@@ -41,19 +50,12 @@ pub fn start() -> (mpsc::Sender<Command>, UnboundedReceiver<Event>) {
 #[derive(Default)]
 struct Worker {
     runtime: Option<Runtime>,
-    #[cfg(target_os = "macos")]
-    desktop: Option<crate::desktop::Desktop>,
 }
 
 impl Worker {
     #[cfg(target_os = "macos")]
     fn windows(&mut self) -> Result<Vec<Window>> {
-        use crate::permissions::Access;
-        Access::WINDOWS.check(Access::current())?;
-        if self.desktop.is_none() {
-            self.desktop = Some(crate::desktop::Desktop::new()?);
-        }
-        self.desktop.as_ref().unwrap().windows(None)
+        crate::client::windows()
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -70,7 +72,7 @@ impl Worker {
         let report = |progress| {
             let starting = matches!(progress, Progress::Dispatching);
             if events.send(Event::Update(progress)).is_err() {
-                job.cancel.request();
+                job.cancel.client_closed();
             } else if starting {
                 // Leave time for the Dock animation and key-window transition
                 // before the first input check. Never block the UI thread.
@@ -83,34 +85,25 @@ impl Worker {
             }
         };
         let prepared = job.prepare(rt, &cache, report)?;
-        match target {
-            #[cfg(target_os = "macos")]
-            Target::Script => {
-                let rule = prepared.target.as_ref().ok_or_else(|| {
-                    anyhow::anyhow!("腳本未宣告 target()，請選擇視窗或加入視窗條件")
-                })?;
-                use crate::permissions::Access;
-                Access::live(job.mode).check(Access::current())?;
-                let windows = self.windows()?;
-                let window = rule.resolve(&windows)?;
-                job.run_prepared(prepared, &mut self.live(window, job.mode)?, report)
-            }
-            #[cfg(target_os = "macos")]
-            Target::Window(w) => job.run_prepared(prepared, &mut self.live(&w, job.mode)?, report),
-            #[cfg(not(target_os = "macos"))]
-            _ => anyhow::bail!("目前只有 macOS 支援操作真實視窗"),
+        #[cfg(target_os = "macos")]
+        {
+            let window = match target {
+                Target::Window(window) => window,
+                Target::Script => {
+                    let rule = prepared.target.as_ref().ok_or_else(|| {
+                        anyhow::anyhow!("腳本未宣告 target()，請選擇視窗或加入視窗條件")
+                    })?;
+                    rule.resolve(&self.windows()?)?.clone()
+                }
+            };
+            let mut live = crate::client::Remote {
+                window,
+                mode: job.mode,
+                gui: true,
+            };
+            job.run_prepared(prepared, &mut live, report)
         }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn live<'a>(
-        &'a self,
-        w: &'a Window,
-        mode: crate::run::Mode,
-    ) -> Result<crate::desktop::LiveWindow<'a>> {
-        self.desktop
-            .as_ref()
-            .map(|d| d.bind(w, mode))
-            .ok_or_else(|| anyhow::anyhow!("請先重新整理視窗"))
+        #[cfg(not(target_os = "macos"))]
+        anyhow::bail!("目前只有 macOS 支援操作真實視窗")
     }
 }

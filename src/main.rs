@@ -1,16 +1,11 @@
 mod cli;
-mod compiler;
+use rustomation::{compiler, planner, run, selector};
 #[cfg(target_os = "macos")]
-mod desktop;
+use rustomation::{permissions, vision};
 #[cfg(target_os = "macos")]
-mod permissions;
-mod planner;
-mod run;
-mod selector;
+mod client;
 #[cfg(feature = "desktop")]
 mod ui;
-#[cfg(target_os = "macos")]
-mod vision;
 #[cfg(feature = "desktop")]
 mod worker;
 

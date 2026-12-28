@@ -1,6 +1,6 @@
 # Rustomation
 
-用 Rust 寫點擊規則，在 Dioxus Desktop 裡編輯、預覽和執行。宿主把單一 `.rs` 編譯成 WASM 元件，用 Wasmtime 算出點位，再交給內嵌的 Cua Driver 操作指定視窗。第一版在 Apple Silicon Mac 上開發。
+用 Rust 寫點擊規則，在 Dioxus Desktop 裡編輯、預覽和執行。宿主把單一 `.rs` 編譯成 WASM 元件，用 Wasmtime 算出點位，透過本機 Unix socket 交給 **Rustomation Service**，由服務內的 Cua Driver 操作指定視窗。CLI 和 Dioxus 共用服務的 macOS 授權。第一版在 Apple Silicon Mac 上開發。
 
 **「背景執行」和 `rustomation run` 都會操作真實視窗。** 內建腳本會尋找標題包含「神姬計劃X」的 Brave 視窗。第一次使用請先看[桌面版授權及點位核對](#使用-dioxus-桌面版)。只想檢查點位時，用「預覽」或 `rustomation preview`。
 
@@ -10,12 +10,27 @@
 
 ```sh
 rustup target add wasm32-wasip2
-cargo install --path . --locked --no-default-features
+./scripts/install-service.sh
+cargo install --path . --locked --no-default-features --bin rustomation
+./scripts/trust-client.sh "$(command -v rustomation)"
 rustomation --help
 rustomation permissions
 ```
 
 安裝後可從任意目錄使用 `rustomation`。只載入預先編譯好的 WASM 時可省略 `rustup target add`。省略安裝指令的 `--no-default-features` 會一併編入 Dioxus，使用 `rustomation gui` 或直接執行 `rustomation` 即可啟動桌面版。這是本機 Cargo 套件，依賴未上架的 Cua Git crates，尚未發布到 crates.io。
+
+### 管理服務
+
+首次由用戶端操作桌面時，會透過 macOS 啟動 `~/Applications/Rustomation Service.app`，也可手動啟動。服務在目前的登入階段運作，沒有新增登入項目。編譯和本機圖片預覽不需啟動服務。GUI 關閉後，可以從 CLI 管理已交給服務的工作。
+
+| 命令 | 效果 |
+| --- | --- |
+| `rustomation service start` | 啟動服務，若已執行則取得狀態 |
+| `rustomation service status --json` | 查詢本次服務啟動後目前或最後一項工作的進度，不啟動服務 |
+| `rustomation service stop` | 取消目前的點擊工作，保留服務。已派送的輸入無法撤回 |
+| `rustomation service shutdown` | 結束閒置服務。若有工作正在執行，先停止工作 |
+
+**用戶端信任範圍**　服務用 macOS 提供的 UID 和程序 ID 取得對端執行檔路徑，僅接受同一位使用者且路徑列在 `~/.rustomation/clients` 的用戶端。每行一個完整路徑，移除對應行可拒絕後續連線。重新安裝至相同路徑會繼承信任。這種做法適用於自己管理的開發機，無法防止同帳戶程式替換執行檔或改寫清單。只加入自有、受信任的獨立執行檔，不要加入通用直譯器。其他語言也可直接呼叫 CLI 加 `--json`，或實作[服務協定](WASM_DESKTOP_AUTOMATION.md#本機服務協定)。
 
 ### 執行自己的腳本
 
@@ -92,7 +107,7 @@ rustomation windows --json
 
 這台 Mac 的「輔助使用」權限頁名為「裝置控制和資料取用」，「螢幕錄製」權限頁名為「螢幕與系統錄音」。頁名可能隨 macOS 版本而不同。
 
-macOS 可能把 CLI 權限歸在啟動它的終端機。可以用 `rustomation permissions --request` 觸發系統授權提示。允許螢幕錄製後，即可從 `windows` 結果取得目標 ID。以下的 `1234` 請替換成當下的視窗 ID。
+在 macOS 設定中選擇 **Rustomation Service.app**。可以用 `rustomation permissions --request` 觸發系統授權提示。允許螢幕錄製後，即可從 `windows` 結果取得目標 ID。以下的 `1234` 請替換成當下的視窗 ID。
 
 ```sh
 rustomation preview --window 1234
@@ -102,43 +117,38 @@ rustomation preview --window 1234
 
 ## 使用 Dioxus 桌面版
 
-如果已經打包，直接開啟 `dist/Rustomation.app`。從原始碼建置需要 Xcode Command Line Tools 和 Rust 工具鏈。本機驗證過 Rust 1.96.0。首次建置需要網路下載相依套件。
+如果已經打包，直接開啟 `dist/service/Rustomation.app`。從原始碼建置需要 Xcode Command Line Tools 和 Rust 工具鏈。本機驗證過 Rust 1.96.0。首次建置需要網路下載相依套件。
 
 ```sh
 rustup target add wasm32-wasip2
 ./scripts/bundle-macos.sh
-open dist/Rustomation.app
+open dist/service/Rustomation.app
 ```
+
+打包腳本會安裝缺少的服務、登記桌面版和同目錄的 `dist/service/rustomation`，並保留舊版 `dist/Rustomation.app`。首次遷移請使用 `dist/service/` 內的版本。若從開發目錄直接啟動，可先執行 `cargo build --locked --bin rustomation`，再執行 `./scripts/trust-client.sh target/debug/rustomation`。
 
 ### 在系統設定中開啟哪個開關
 
-按 App 上方的權限按鈕，在「隱私權與安全性」中找 **Rustomation** 那一列，打開右側開關。只做預覽時只需第一項。
+在「隱私權與安全性」中，兩項都選 **Rustomation Service.app**。這是獨立的服務，Bundle ID 為 `dev.bendwarn.rustomation.service`。舊 App、終端機和編輯器的授權不會移轉。
 
-| App 按鈕 | 這台 Mac 的設定頁 | 要打開的開關 |
-|---|---|---|
-| 螢幕錄製 ↗ | 螢幕與系統錄音 | 上半部「螢幕與系統錄音」的 Rustomation.app。下半部「僅限系統錄音」只允許音訊。 |
-| 輔助使用 ↗ | 裝置控制和資料取用 | Rustomation.app |
+| App 按鈕 | 這台 Mac 的設定頁 | 用途 |
+| --- | --- | --- |
+| 螢幕錄製 ↗ | 螢幕與系統錄音的上半部 | 取得視窗、預覽和定位，下半部僅限系統錄音 |
+| 輔助使用 ↗ | 裝置控制和資料取用 | 將背景點擊送到指定視窗 |
 
-如果清單中沒有 Rustomation，按「＋」，用 ⌘⇧G 輸入專案內 `dist/Rustomation.app` 的完整路徑，加入後打開開關。回到 App 按「重新檢查」，若 macOS 提示需要重新開啟，請照提示操作。
-
-這版使用新的 Bundle ID `dev.bendwarn.rustomation`。即使已授權舊版，也請核對這兩項。只改腳本可沿用宿主的權限。打包腳本預設使用 ad hoc 簽章，可設定 `CODESIGN_IDENTITY` 指定簽章身分。重編或改簽 App 後可能需要重新授權。
-
-### 開關已開啟但 App 仍顯示操作中止
-
-先看 App 底部的錯誤訊息。若「重新檢查」後兩項都打勾，請依選窗或定位錯誤排查，保留現有授權。CLI 與桌面 App 使用的授權身分可能不同。
-
-若系統開關已開、重新啟動後 App 仍回報缺少權限，尤其是重新打包後，舊授權可能只符合先前版本的簽章。打包腳本會比對舊版的[程式碼身分要求](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)，不相符時會提醒，不會修改系統授權。
-
-1. 儲存腳本並退出 Rustomation。在有問題的設定頁中選取舊的 Rustomation.app，按「−」移除。也可以用 [Apple 的 tccutil](https://developer.apple.com/documentation/xcode/resetting-access-to-protected-resources-in-macos) 重設下方對應的單一權限。只執行需要重設的那行。
-2. 在該頁按「＋」加入目前的 `dist/Rustomation.app` 並開啟。兩項都缺少就分別加入兩頁。
-3. 重新啟動同一份 App，按「重新檢查」確認打勾，再按「預覽」。預覽不會送出點擊。
+清單沒有服務時，按「＋」並用 ⌘⇧G 輸入 `~/Applications/Rustomation Service.app`，選取後按「打開」。依系統提示驗證。若要重新啟動，確認服務閒置後依序執行以下指令。回到編輯器按「重新檢查」。
 
 ```sh
-# 輔助使用
-tccutil reset Accessibility dev.bendwarn.rustomation
-# 螢幕錄製
-tccutil reset ScreenCapture dev.bendwarn.rustomation
+rustomation service shutdown
+rustomation service start
+rustomation permissions --json
 ```
+
+### 更新與授權排查
+
+一般重建 CLI 或桌面版時，安裝腳本會保留已安裝的服務。只有要更新服務程式時，才在服務退出後執行 `./scripts/install-service.sh --update`。在有合適的簽章憑證時可指定 `CODESIGN_IDENTITY`。預設使用 ad hoc 簽章，服務重編後可能需要重新授權，即使 Bundle ID 相同也可能發生。
+
+若開關已開啟但重新啟動服務後仍缺少權限，請只移除失效設定頁中的舊服務，再用「＋」加入上述固定路徑。以 `rustomation permissions --json` 回報為準。若兩項都是 `true`，請保留授權並檢查視窗條件、畫面定位或服務錯誤。
 
 ### 核對與點擊格子
 
@@ -153,11 +163,11 @@ tccutil reset ScreenCapture dev.bendwarn.rustomation
 
 1. 把遊戲放在獨立的 Brave 視窗，讓遊戲分頁保持選取。可以用其他 App 蓋住遊戲，請保持遊戲視窗在目前的 macOS 桌面上，避免縮小、移動、切分頁或變更縮放。
 2. 核對預覽後按「背景執行」。預設勾選「執行時縮小」，通過檢查且 Rustomation 還在前景時，編輯器會縮到 Dock。取消勾選可留在原處看進度。兩種情況都使用相同的背景點擊。
-3. Dock 圖示會顯示進度，例如 `3/18`。切回 Rustomation 可以按「停止」。在其他 App 工作時，完成顯示 ✓，失敗顯示 !，編輯器不會自動跳回前景。退出 Rustomation 會結束這次工作。
+3. Dock 圖示會顯示進度，例如 `3/18`。切回 Rustomation 可以按「停止」。在其他 App 工作時，完成顯示 ✓，失敗顯示 !，編輯器不會自動跳回前景。服務收到整批點位後，即使退出編輯器也會繼續。若還在編譯或預覽，退出會取消尚未提交的工作。可用 `rustomation service stop` 取消已提交的工作。
 
 宿主只請求 Cua 將點擊送到指定視窗，不會改用全域點擊或移動系統游標。Cua 處理 Chromium 視窗時仍可能短暫切換鍵盤焦點。因此宿主會在按住修飾鍵、按住滑鼠、打字或捲動時等候。操作停下約 350 毫秒後，重新核對視窗和定位點才繼續。單純移動游標不會暫停。這些檢查只取得按鍵活動時間、修飾鍵與滑鼠按鈕狀態，不讀取輸入文字。
 
-目標 App 在點擊後意外切到前景、視窗失效、定位偏移或派送結果不明時，宿主會停止後續點擊，不會自動重試。已送出的事件無法撤回。Cua 未能直接確認點擊結果時，用點位附近的影像變化輔助判斷，動畫可能造成誤判。
+手動切回目標 App 可以繼續執行。服務會保留背景派送方式。視窗失效、重新定位發現偏移或派送方式不明時，服務會停止後續點擊，不會自動重試。已送出的事件無法撤回。Cua 未能直接確認點擊結果時，用點位附近的影像變化輔助判斷，動畫可能造成誤判。
 
 CLI 的 `run` 也會避開手動輸入。若要讓終端機立即回到提示字元，可在 shell 用 `&` 執行，並將輸出寫到檔案。以下命令會**實際點擊**已核對的腳本目標。
 
@@ -181,7 +191,7 @@ cargo test --locked --no-default-features
 cargo clippy --locked --all-targets -- -D warnings
 cargo clippy --locked --no-default-features --all-targets -- -D warnings
 cargo clippy --locked --manifest-path guest/Cargo.toml --target wasm32-wasip2 -- -D warnings
-cargo run --locked -- permissions script/click_beast_grid.rs --preview
+rustomation permissions script/click_beast_grid.rs --preview
 cargo run --locked -- preview --image /path/to/weapon.png
 ```
 

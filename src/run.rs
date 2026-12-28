@@ -9,19 +9,43 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
 };
 
 #[derive(Clone, Default)]
-pub struct Cancel(Arc<AtomicBool>);
+pub struct Cancel(Arc<AtomicU8>);
 impl Cancel {
-    #[cfg(any(feature = "desktop", test))]
+    const PENDING: u8 = 0;
+    const DETACHED: u8 = 1;
+    const CANCELLED: u8 = 2;
+
+    // Closing the editor cancels a pending build but does not cancel a job
+    // handed to the service. An explicit Stop always wins.
+    pub fn hand_off(&self) -> Result<()> {
+        self.0
+            .compare_exchange(
+                Self::PENDING,
+                Self::DETACHED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map_err(|_| anyhow::anyhow!("工作已停止或已送出"))?;
+        Ok(())
+    }
+    pub fn client_closed(&self) {
+        let _ = self.0.compare_exchange(
+            Self::PENDING,
+            Self::CANCELLED,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
     pub fn request(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.store(Self::CANCELLED, Ordering::Release);
     }
     pub fn requested(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.load(Ordering::Acquire) == Self::CANCELLED
     }
     pub fn check(&self) -> Result<()> {
         ensure!(!self.requested(), "任務已停止");
@@ -29,7 +53,7 @@ impl Cancel {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Window {
     pub pid: u32,
     pub id: u64,
@@ -51,18 +75,19 @@ pub enum Source {
     Component(Vec<u8>),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mode {
     Preview,
     Execute,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Frame {
     pub width: u32,
     pub height: u32,
     pub anchor: Point,
-    #[cfg(feature = "desktop")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
 }
 
@@ -72,7 +97,7 @@ impl Frame {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Preview {
     pub window: Option<Window>,
     pub frame: Frame,
@@ -107,6 +132,14 @@ pub trait DesktopDriver {
     }
     fn check_target(&mut self) -> Result<()>;
     fn click(&mut self, point: Point) -> Result<()>;
+    fn submit(
+        &mut self,
+        plan: &Preview,
+        cancel: &Cancel,
+        report: &mut dyn FnMut(Progress),
+    ) -> Result<()> {
+        cancel.dispatch_points(plan, self, report)
+    }
 }
 
 pub enum Progress {
@@ -203,8 +236,42 @@ impl Job {
         }
         ensure!(!changed, "定位或點位已變更，已更新預覽，未送出操作");
         report(Progress::Dispatching);
+        self.cancel.check()?;
+        driver.submit(&plan, &self.cancel, report)
+    }
+}
+
+impl Cancel {
+    /// The service never trusts a client-supplied plan or its old frame.
+    pub fn execute_live(
+        &self,
+        plan: &Preview,
+        driver: &mut dyn DesktopDriver,
+        report: &mut dyn FnMut(Progress),
+    ) -> Result<()> {
+        self.check()?;
+        ensure!(
+            plan.window.is_some() && plan.window.as_ref() == driver.window(),
+            "未綁定目標視窗"
+        );
+        ensure!(
+            !plan.label.trim().is_empty() && plan.label.len() <= 256,
+            "定位文字無效"
+        );
+        validate(&plan.points, plan.frame.width, plan.frame.height)?;
+        let fresh = driver.locate(&plan.label)?;
+        ensure!(plan.frame.aligned(&fresh), "送出前定位已改變，請重新預覽");
+        self.dispatch_points(plan, driver, report)
+    }
+
+    fn dispatch_points(
+        &self,
+        plan: &Preview,
+        driver: &mut (impl DesktopDriver + ?Sized),
+        report: &mut dyn FnMut(Progress),
+    ) -> Result<()> {
         for (index, &point) in plan.points.iter().enumerate() {
-            self.await_input_gap(&plan, driver, report)?;
+            self.await_input_gap(plan, driver, report)?;
             driver
                 .click(point)
                 .with_context(|| format!("第 {} 點未能確認，已停止，不會重試", index + 1))?;
@@ -218,12 +285,12 @@ impl Job {
     fn await_input_gap(
         &self,
         plan: &Preview,
-        driver: &mut dyn DesktopDriver,
-        report: &mut impl FnMut(Progress),
+        driver: &mut (impl DesktopDriver + ?Sized),
+        report: &mut dyn FnMut(Progress),
     ) -> Result<()> {
         let mut waiting = false;
         loop {
-            self.cancel.check()?;
+            self.check()?;
             if driver.user_input_active() {
                 if !waiting {
                     report(Progress::Status(
@@ -242,12 +309,12 @@ impl Job {
                 );
             }
             driver.check_target()?;
-            self.cancel.check()?;
+            self.check()?;
             if !driver.user_input_active() {
                 if waiting {
                     report(Progress::Status("已重新核對視窗，繼續背景執行。".into()));
                 }
-                return self.cancel.check();
+                return self.check();
             }
         }
     }
@@ -274,7 +341,6 @@ pub fn test_frame() -> Frame {
         width: 2880,
         height: 1800,
         anchor: Point { x: 300., y: 200. },
-        #[cfg(feature = "desktop")]
         image: None,
     }
 }

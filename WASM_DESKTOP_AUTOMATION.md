@@ -1,8 +1,8 @@
 # Dioxus 桌面自動化平台
 
-**使用者寫好一份 `.rs`，由腳本選窗或手動指定視窗，按「背景執行」就能開始操作。** Dioxus Desktop 負責介面，Rust 宿主在需要時呼叫 Cargo 編譯腳本，再用 Wasmtime 執行元件，最後透過內嵌的 Cua Driver 操作指定視窗。更新腳本不用重編桌面 App，通常也不用重新向 macOS 授權。
+**使用者寫好一份 `.rs`，由腳本選窗或手動指定視窗，按「背景執行」就能開始操作。** Dioxus Desktop 負責介面，Rust 宿主在需要時呼叫 Cargo 編譯腳本，再用 Wasmtime 執行元件，最後透過 Unix socket 把點擊計畫交給獨立的 Rustomation Service。由服務內的 Cua Driver 操作指定視窗。更新腳本不用重編桌面 App，通常也不用重新向 macOS 授權。
 
-桌面版已打包為 `Rustomation.app`。[Rust 腳本](script/click_beast_grid.rs) 以 Brave 的 Bundle ID 和「神姬計劃X」標題選窗，沿用舊 Swift 版的量測值。兩張既有截圖都已驗證 6 × 3 格規則。缺少權限時，預覽會停止並提示授權。建置和操作方式見 [README](README.md)，啟動前請確認[背景執行的視窗條件](README.md#一邊工作一邊執行)。
+桌面版位於 `dist/service/Rustomation.app`，授權服務安裝在 `~/Applications/Rustomation Service.app`。[Rust 腳本](script/click_beast_grid.rs) 以 Brave 的 Bundle ID 和「神姬計劃X」標題選窗，沿用舊 Swift 版的量測值。兩張既有截圖都已驗證 6 × 3 格規則。缺少權限時，預覽會停止並提示授權。建置和操作方式見 [README](README.md)，啟動前請確認[背景執行的視窗條件](README.md#一邊工作一邊執行)。
 
 ## 使用者故事｜從寫好 Rust 到第一次點擊
 
@@ -25,6 +25,7 @@ sequenceDiagram
     participant H as Rust 宿主
     participant C as Cargo
     participant W as Wasmtime
+    participant S as Rustomation Service
     participant D as Cua Driver
     participant B as Brave
     U->>UI: 選擇依腳本選窗或指定視窗，按背景執行或預覽
@@ -42,18 +43,24 @@ sequenceDiagram
         H->>W: target()
         W-->>H: 應用程式與視窗標題條件
     end
+    H->>S: 連線至本機 socket，服務未啟動時由 macOS 開啟
+    S->>S: 每次連線核對 UID 和允許的執行檔路徑
     alt 依腳本選窗
-        H->>D: 列出可用視窗
-        D-->>H: 應用程式、PID、視窗 ID、標題與範圍
-        H->>H: 查詢 Bundle ID，僅綁定唯一符合的視窗
+        H->>S: 列出可用視窗
+        S->>D: 檢查授權，列出視窗
+        D-->>S: 視窗資料
+        S-->>H: 應用程式、Bundle ID、PID、視窗 ID、標題與範圍
+        H->>H: 僅綁定唯一符合的視窗
     else 手動指定視窗
         H->>H: 若有 target()，檢查指定視窗符合條件
     end
     H->>W: anchor-text()
     W-->>H: 武器
-    H->>D: 檢查授權並讀取指定視窗
-    D-->>H: 無障礙樹與截圖
-    H->>H: 找出文字中心，必要時用 Vision
+    H->>S: 定位指定視窗與文字
+    S->>D: 檢查授權並讀取指定視窗
+    D-->>S: 無障礙樹與截圖
+    S->>S: 找出文字中心，必要時用 Vision
+    S-->>H: 定位點、截圖尺寸、預覽圖（GUI）
     H->>W: plan(定位點, 寬, 高)
     W-->>H: 18 個有序點位
     H->>H: 檢查座標、目標與取消狀態
@@ -61,15 +68,18 @@ sequenceDiagram
         H-->>UI: 顯示截圖與編號，結束
     else 背景執行
         H-->>UI: 計畫通過，依使用者選項縮到 Dock
+        H->>S: 送出綁定視窗、定位文字、尺寸與全部點位
+        S->>S: 重新驗證視窗、定位、座標與授權
         loop 依序處理各點
             opt 正在打字、捲動、拖曳或使用快捷鍵
-                H->>H: 等待輸入空檔，重查定位與取消狀態
+                S->>S: 等待輸入空檔，重查定位與取消狀態
             end
-            H->>H: 核對權限、視窗與取消狀態
-            H->>D: click(指定視窗, 截圖座標, background)
+            S->>S: 核對權限、視窗與取消狀態
+            S->>D: click(指定視窗, 截圖座標, background)
             D->>B: 對目標視窗派送點擊
-            D-->>H: 派送方式與結果
-            H->>H: 核對前景 App 和點擊效果
+            D-->>S: 派送方式與結果
+            S->>S: 核對視窗、背景派送與點擊效果
+            S-->>H: 用戶端仍連線時回傳進度
             H-->>UI: 更新進度與 Dock 標記
         end
     end
@@ -92,7 +102,9 @@ flowchart TD
     Built -->|是| Load
     Load --> Ready{"元件與 WIT 相容？"}
     Ready -->|否| Halt["停止並顯示原因，零點擊"]
-    Ready -->|是| Auto{"依腳本自動選窗？"}
+    Ready -->|是| IPC{"服務可用且允許此用戶端？"}
+    IPC -->|否| Halt
+    IPC -->|是| Auto{"依腳本自動選窗？"}
     Auto -->|是| Match{"有規則且唯一符合？"}
     Match -->|否| Halt
     Match -->|是| Access{"視窗符合條件且權限有效？"}
@@ -106,7 +118,9 @@ flowchart TD
     Mode -->|執行| Compare{"已有預覽且目標或點位改變？"}
     Compare -->|是| Preview
     Compare -->|否| StartRun["開始背景執行，依選項縮小編輯器"]
-    StartRun --> Input{"手動輸入中？"}
+    StartRun --> Submit{"服務重新驗證整批點位和定位成功？"}
+    Submit -->|否| Stop
+    Submit -->|是| Input{"手動輸入中？"}
     Input -->|是| Wait["等待操作空檔，期間可停止"]
     Wait --> CheckAnchor{"定位與截圖尺寸仍相同？"}
     CheckAnchor -->|否| Stop
@@ -114,16 +128,16 @@ flowchart TD
     Input -->|否| Guard{"目標仍有效且未取消？"}
     Guard -->|否| Stop(["停止，不再派送"])
     Guard -->|是| Click["Cua 送出下一個點擊"]
-    Click --> Result{"背景派送有效、目標未搶前景且點擊生效？"}
+    Click --> Result{"確認背景派送、視窗仍有效且點擊生效？"}
     Result -->|否或結果不明| Stop
     Result -->|是| More{"還有點位？"}
     More -->|有| Input
     More -->|無| Done(["完成"])
 ```
 
-[macOS 背景執行](src/desktop/background.rs) 在綁定執行目標時，以 `NSProcessInfo` 登記使用者發起的工作，允許系統正常休眠。工作完成、中止或失敗時會釋放登記。宿主透過 Core Graphics 查詢按鈕、修飾鍵狀態與最近輸入時間，沒有安裝鍵盤監聽器。Cua 仍可能在背景派送期間短暫改變焦點。若操作後發現原本在背景的目標 App 成為前景，停止後續點擊。若使用者自行切換到另一個工作 App，宿主不會搶回原本焦點。
+[macOS 背景執行](src/desktop/background.rs) 在綁定執行目標時，以 `NSProcessInfo` 登記使用者發起的工作，允許系統正常休眠。工作完成、中止或失敗時會釋放登記。宿主透過 Core Graphics 查詢按鈕、修飾鍵狀態與最近輸入時間，沒有安裝鍵盤監聽器。Cua 仍可能在背景派送期間短暫改變焦點。目標 App 進入前景仍可繼續，只要綁定的視窗有效且服務確認為背景派送。服務不會強制切回原本的 App。
 
-背景執行緒一次處理一個任務，收到結束事件前無法開始下一次。停止按鈕直接設定該任務的取消旗標。編譯中可以停止 Cargo，已進行的原生呼叫則需等待返回。每次點擊前會再次檢查取消旗標。若 Cua 回報無法驗證，宿主最多讀取兩次畫面，檢查點擊區域是否變化。動畫也會造成變化，這項判斷仍需在實際應用程式校準。
+同一時間服務僅接受一個桌面操作，其他用戶端仍能查詢狀態和停止工作。按下停止會設定用戶端取消旗標，若已提交則透過 socket 通知服務。編譯中可以停止 Cargo，已進行的原生呼叫則需等待返回。每次點擊前會再次檢查取消旗標。若 Cua 回報無法驗證，宿主最多讀取兩次畫面，檢查點擊區域是否變化。動畫也會造成變化，這項判斷仍需在實際應用程式校準。
 
 ### 從單一 `.rs` 產生可載入的元件
 
@@ -144,7 +158,7 @@ cargo build --locked --lib --target wasm32-wasip2 --message-format=json
 
 ## 架構與分工
 
-桌面程式啟用 Dioxus 的 [`desktop` 功能][dioxus-launch]。[Dioxus Desktop][dioxus] 使用系統 WebView 顯示介面，Rust 程式在本機執行。WASM 是自動化腳本的格式，腳本由 Rust 端的 [Wasmtime][wasmtime] 載入。整個流程不依賴語言模型、Python、Node.js、MCP 或獨立的 Cua 常駐程序。
+桌面程式啟用 Dioxus 的 [`desktop` 功能][dioxus-launch]。[Dioxus Desktop][dioxus] 使用系統 WebView 顯示介面，Rust 程式在本機執行。WASM 是自動化腳本的格式，腳本由 Rust 端的 [Wasmtime][wasmtime] 載入。實際視窗操作由 Rustomation Service 處理，無須語言模型、Python、Node.js、MCP 或 Codex Computer Use.app。
 
 ```mermaid
 flowchart TD
@@ -152,20 +166,23 @@ flowchart TD
     Host["Rust 宿主<br/>管理任務、驗證計畫、回報進度"]
     Build["Cargo 與 rustc<br/>背景編譯腳本"]
     Wasm["Wasmtime<br/>執行自有 WASM 元件"]
+    Service["Rustomation Service<br/>權限、目標驗證與工作生命週期"]
     Driver["Cua 轉接層<br/>cua-driver-sdk"]
     OCR["macOS Vision<br/>辨識視窗截圖中的文字"]
     App["目標視窗，例如 Brave"]
+    CLI["rustomation CLI"] --> Host
     UI -->|操作指令| Host
     Host -->|預覽與執行結果| UI
     Host -->|需要編譯時提供 .rs| Build
     Build -->|.wasm 或編譯診斷| Host
     Host -->|WIT 傳入定位點及圖片尺寸| Wasm
     Wasm -->|依序回傳點擊位置| Host
-    Host -->|擷取視窗與送出點擊| Driver
+    Host <-->|本機 Unix socket| Service
+    Service -->|擷取視窗與送出點擊| Driver
     Driver --> App
-    Driver -->|視窗快照| Host
-    Host -->|需要文字定位時傳入截圖| OCR
-    OCR -->|文字與位置| Host
+    Driver -->|視窗快照| Service
+    Service -->|需要文字定位時傳入截圖| OCR
+    OCR -->|文字與位置| Service
 ```
 
 | 模組 | 職責 | 實作原則 |
@@ -175,6 +192,24 @@ flowchart TD
 | WASM 執行環境 | 載入符合 WIT 的元件，執行腳本規則 | 共用 Wasmtime Engine，啟用 `consume_fuel`。每次執行建立獨立 Store，透過 [`set_fuel`][wasmtime-store] 限制運算量。 |
 | 桌面操作 | 使用 Cua 取得[視窗快照][cua-state]、無障礙元素與截圖，送出指定視窗的點擊 | 用平台自己的 `DesktopDriver` 介面隔離 SDK 型別，測試時可替換為只記錄操作的實作。 |
 | 文字辨識 | 在 macOS 使用 Apple Vision，沿用繁體中文與英文辨識設定 | 從 Cua 取得同一張截圖，輸出左上角為原點的像素座標。更換 OCR 實作時維持相同座標契約。 |
+
+## 本機服務協定
+
+用戶端由 [client.rs](src/client.rs) 建立連線，服務端由 [server.rs](src/server.rs) 接收。[ipc.rs](src/ipc.rs) 定義 v1 的請求和回覆。服務以同一位使用者的身分執行，socket 位於 `~/.rustomation/desktop-v1.sock`。目錄模式為 `0700`，socket 模式為 `0600`。啟動時先取得鎖，避免第二個服務移除使用中的 socket。
+
+macOS 提供對端的使用者和程序身分。服務只接受執行檔路徑在 `~/.rustomation/clients` 的同帳戶程式。CLI 與 GUI 也核對服務路徑。本機版以路徑識別用戶端，未做簽章驗證。能修改允許清單或替換其中執行檔的同帳戶程式仍可能取得相同能力。對於不受信任的第三方程式，請勿登記為用戶端。
+
+每個連線接受一個請求。JSON 採 UTF-8 編碼，前置 4 位元組大端序無號長度，長度不包含標頭。請求上限 128 KiB，單一回覆上限 48 MiB。查詢狀態的 JSON 內容為 `{"op":"status"}`。
+
+| op | 行為 |
+| --- | --- |
+| `status`、`stop`、`shutdown` | 讀進度、停止目前工作、關閉閒置服務。服務不排隊執行新工作。 |
+| `permissions` | 傳入布林值 `request`。只有 `true` 才要求 macOS 授權。 |
+| `apps`、`windows` | 取得可用的應用程式或可見視窗。 |
+| `locate` | 提供 `window`、`label`、`mode` 與 `image`。回傳像素寬高、定位點和選用的預覽圖。 |
+| `run` | 提交 `plan` 與 `detach`。服務重新定位並驗證整批點位，再串流回傳 `message`、`clicked` 與最後的 `done` 或錯誤。 |
+
+用戶端只傳點擊計畫，服務不接受原始碼、WASM 或 Shell 命令。服務持有本次操作的取消旗標。CLI 連線斷開時取消，GUI 送出完整計畫後可離線。要在原連線停止工作，可寫入一個位元組 `0x01`。也可用另一個連線傳送 `stop`。回覆中斷時先查詢狀態，避免重複派送。服務退出不會將任務存入磁碟或自動重播。
 
 ## Rust 如何嵌入 Cua Driver
 
@@ -186,9 +221,9 @@ cua-driver-contract = { git = "https://github.com/trycua/cua.git", rev = "0ed7da
 cua-driver-sdk = { git = "https://github.com/trycua/cua.git", rev = "0ed7da29a625d5231db674ac6f50aa54cd417ef0" }
 ```
 
-1. **首次列出視窗時**檢查系統授權。通過後使用 [`CuaDriver::create(None)`][cua-create] 在宿主程序內建立 Driver，讓任務共用同一個實例。
+1. **首次列出視窗時**檢查系統授權。通過後使用 [`CuaDriver::create(None)`][cua-create] 在服務程序內建立 Driver，讓任務共用同一個實例。
 2. **執行時**由轉接層呼叫 [`list_windows`、`get_window_state` 和 `click`][cua-methods]。宿主持有程序 ID、視窗 ID 與快照，腳本只處理自己的計算資料。
-3. **離開時**停止接收新任務，取消剩餘操作，等待進行中的呼叫結束，再呼叫 [`shutdown().await`][cua-shutdown]。
+3. **關閉服務時**先確認沒有進行中的桌面操作，再呼叫 [`shutdown().await`][cua-shutdown]。
 
 ### 建置前檢查
 
@@ -207,13 +242,13 @@ cua-driver-sdk = { git = "https://github.com/trycua/cua.git", rev = "0ed7da29a62
 
 介面對每項缺少的權限產生設定連結。操作若因缺少權限被拒，權限列優先顯示該操作的實際需求。一般編譯或驅動錯誤不會被當成權限問題。回到 App 時會重查，不自動續跑已停止的操作。
 
-第一版以自己撰寫、信任的腳本為主。**系統權限由桌面 App 管理，平台不另外實作逐支腳本授權。** 在兩個設定頁都以「Rustomation」這一列為準。首次啟用新 Bundle ID 時，請核對 [macOS 權限開關](README.md#在系統設定中開啟哪個開關)。將 `.rs` 原始碼與可重建的 `.wasm` 快取分開存放在 App 套件外。新版本從下一次執行開始生效。
+第一版以自己撰寫、信任的腳本為主。**系統權限由 Rustomation Service 管理，平台不另外實作逐支腳本授權。** 在兩個設定頁都以「Rustomation Service」這一列為準。首次啟用新 Bundle ID 時，請核對 [macOS 權限開關](README.md#在系統設定中開啟哪個開關)。將 `.rs` 原始碼與可重建的 `.wasm` 快取分開存放在 App 套件外。新版本從下一次執行開始生效。
 
 | 情境 | 平台行為 |
 | --- | --- |
 | 首次使用或使用者撤銷權限 | 透過 [Cua 的 macOS 權限 API][cua-permissions] 檢查「輔助使用」與「螢幕錄製」。在介面列出缺少的項目，使用者要求時才啟動授權流程，返回後重新檢查。 |
-| 增加或修改既有介面的腳本 | 宿主載入新元件並檢查 WIT 是否相容。使用相同 App 已取得的能力，通常不會觸發新的系統授權。 |
-| 更新或改簽桌面 App | 維持穩定的簽章身分。現有 `WeaponGridClicker.app` 使用 ad hoc 簽章，重編後可能再次出現權限提示，詳見 [Apple 對程式身分的說明][apple-tcc]。 |
+| 增加或修改既有介面的腳本 | 宿主載入新元件並檢查 WIT 是否相容。使用相同服務已取得的能力，通常不會觸發新的系統授權。 |
+| 更新 GUI、CLI 或服務 | GUI 和 CLI 沿用已登記路徑。預設安裝流程保留已授權的服務，若只更新服務且使用 ad hoc 簽章，可能需重新授權，詳見 [Apple 對程式身分的說明][apple-tcc]。 |
 | 日後開放第三方腳本 | 另行設計可讀取的視窗與允許的操作。由宿主限制可呼叫的介面，避免把完整 Driver 傳給外掛。 |
 
 ## 第一版腳本介面

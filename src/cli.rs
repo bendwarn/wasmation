@@ -33,6 +33,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    #[cfg(target_os = "macos")]
+    /// 管理背景服務。stop 只中止工作，shutdown 結束閒置服務
+    Service {
+        #[arg(value_parser=["start","status","stop","shutdown"], default_value="status")]
+        command: String,
+    },
     /// 用名稱或 Bundle ID 模糊搜尋應用程式
     Apps {
         #[arg(default_value = "")]
@@ -130,6 +136,28 @@ pub fn run() -> Result<()> {
             Cli::command().print_help()?;
             Ok(())
         }
+        #[cfg(target_os = "macos")]
+        Some(Action::Service { command }) => {
+            let status = crate::client::service(&command)?;
+            if json {
+                println!("{}", json!(status));
+            } else if command == "stop" || command == "shutdown" {
+                println!("{}", status.message);
+            } else {
+                println!(
+                    "Rustomation Service · {} · {}/{} {}",
+                    if status.running {
+                        "執行中"
+                    } else {
+                        "閒置"
+                    },
+                    status.completed,
+                    status.total,
+                    status.message
+                );
+            }
+            Ok(())
+        }
         Some(Action::Apps { query }) => apps(&query, json),
         Some(Action::Windows(args)) => windows(args, json),
         Some(Action::Permissions {
@@ -194,8 +222,7 @@ fn build(path: &Path, output: Option<PathBuf>, json: bool) -> Result<()> {
 
 #[cfg(target_os = "macos")]
 fn apps(query: &str, json: bool) -> Result<()> {
-    let mut hits = crate::desktop::Desktop::new()?
-        .apps()?
+    let mut hits = crate::client::apps()?
         .into_iter()
         .filter_map(|app| {
             let score = crate::selector::score(
@@ -232,8 +259,7 @@ fn printable(s: &str) -> String {
 
 #[cfg(target_os = "macos")]
 fn windows(args: WindowArgs, json: bool) -> Result<()> {
-    Access::WINDOWS.check(Access::current())?;
-    let list = crate::desktop::Desktop::new()?.windows(None)?;
+    let list = crate::client::windows()?;
     let mut hits = list
         .iter()
         .filter(|w| args.id.is_none_or(|id| w.id == id))
@@ -284,7 +310,7 @@ fn permissions(
         } else {
             Mode::Execute
         });
-        let missing = required.missing(Access::current());
+        let missing = required.missing(crate::client::access(false)?);
         let complete = usage.anchor && usage.plan;
         if json {
             let keys = |set: Access| set.items().map(Pane::key).collect::<Vec<_>>();
@@ -326,14 +352,14 @@ fn permissions(
         pane.open()?;
     }
     if request {
-        let status = cua_driver_sdk::request_mac_os_permissions().into();
+        let status = crate::client::access(true)?;
         let required = Access::live(Mode::Execute);
         if let Some(first) = required.missing(status).items().next() {
             first.open()?;
         }
         required.check(status)?;
     }
-    let status = Access::current();
+    let status = crate::client::access(false)?;
     if json {
         println!(
             "{}",
@@ -383,7 +409,7 @@ fn execute(
     })?;
     let mut picture;
     #[cfg(target_os = "macos")]
-    let (desktop, target, mut live);
+    let mut live;
     let driver: &mut dyn DesktopDriver = if let Some(path) = image {
         ensure!(mode == Mode::Preview, "圖片只支援預覽");
         picture =
@@ -396,10 +422,9 @@ fn execute(
         );
         #[cfg(target_os = "macos")]
         {
-            Access::live(mode).check(Access::current())?;
-            desktop = crate::desktop::Desktop::new()?;
-            let windows = desktop.windows(None)?;
-            target = match window {
+            Access::live(mode).check(crate::client::access(false)?)?;
+            let windows = crate::client::windows()?;
+            let target = match window {
                 Some(id) => windows
                     .iter()
                     .find(|w| w.id == id)
@@ -417,7 +442,11 @@ fn execute(
                 printable(&target.app),
                 printable(&target.title)
             );
-            live = desktop.bind(&target, mode);
+            live = crate::client::Remote {
+                window: target,
+                mode,
+                gui: false,
+            };
             &mut live
         }
         #[cfg(not(target_os = "macos"))]
@@ -476,7 +505,6 @@ impl DesktopDriver for Picture {
             width,
             height,
             anchor,
-            #[cfg(feature = "desktop")]
             image: None,
         })
     }

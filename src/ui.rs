@@ -202,6 +202,14 @@ impl Workspace {
 
     fn receive(&mut self, event: Event) {
         match event {
+            #[cfg(target_os = "macos")]
+            Event::Permissions(result) => match result {
+                Ok(access) => self.update_grants(access),
+                Err(e) => {
+                    self.permissions.granted = Access::default();
+                    self.operation_error(e);
+                }
+            },
             Event::Windows(result) => {
                 self.listing = false;
                 #[cfg(target_os = "macos")]
@@ -247,7 +255,7 @@ impl Workspace {
             }
             Event::Update(Progress::Dispatching) => {
                 self.notify(
-                    "背景執行中，可切換 App。回到這裡按「停止」可取消後續點擊。",
+                    "背景執行中，服務接手後關閉視窗仍會繼續。按「停止」可取消後續點擊。",
                     false,
                 );
             }
@@ -374,24 +382,10 @@ fn App() -> Element {
     let window = dioxus::desktop::use_window();
     #[cfg(target_os = "macos")]
     let focus_window = window.clone();
-    #[cfg(target_os = "macos")]
-    dioxus::desktop::use_wry_event_handler(move |event, _| {
-        use dioxus::desktop::{WindowEvent, tao::event::Event as AppEvent};
-        if matches!(
-            event,
-            AppEvent::WindowEvent {
-                event: WindowEvent::Focused(true),
-                ..
-            }
-        ) {
-            if state.peek().task.is_none() {
-                focus_window.set_badge_label(None);
-            }
-            state.write().recheck_permissions();
-        }
-    });
     let tx = use_hook(move || {
         let (commands, mut updates) = worker::start();
+        #[cfg(target_os = "macos")]
+        let _ = commands.send(Command::Permissions);
         spawn(async move {
             while let Some(event) = updates.recv().await {
                 #[cfg(target_os = "macos")]
@@ -410,7 +404,7 @@ fn App() -> Element {
     });
     use_drop(move || {
         if let Some((_, cancel)) = &state.peek().task {
-            cancel.request();
+            cancel.client_closed();
         }
     });
     let send = use_callback(move |command: Command| {
@@ -419,6 +413,26 @@ fn App() -> Element {
             ws.listing = false;
             ws.task = None;
             ws.notify("背景工作已結束，請重新啟動。", true);
+        }
+    });
+    let recheck = use_callback(move |_: ()| {
+        #[cfg(target_os = "macos")]
+        send.call(Command::Permissions);
+    });
+    #[cfg(target_os = "macos")]
+    dioxus::desktop::use_wry_event_handler(move |event, _| {
+        use dioxus::desktop::{WindowEvent, tao::event::Event as AppEvent};
+        if matches!(
+            event,
+            AppEvent::WindowEvent {
+                event: WindowEvent::Focused(true),
+                ..
+            }
+        ) {
+            if state.peek().task.is_none() {
+                focus_window.set_badge_label(None);
+            }
+            recheck.call(());
         }
     });
     let list = use_callback(move |_: ()| {
@@ -501,7 +515,7 @@ fn App() -> Element {
                     }
                 }
             }
-            {permission_panel(state, busy)}
+            {permission_panel(state, busy,recheck)}
             div { class:"panels",
                 section { class:"editor",
                     div { class:"bar",
@@ -607,14 +621,8 @@ impl PermissionPanel {
     fn new(source: &Source) -> Self {
         Self {
             usage: Usage::inspect(source).ok(),
-            grant_hint: if std::env::current_exe()
-                .is_ok_and(|exe| exe.ends_with("Contents/MacOS/Rustomation"))
-            {
-                "請開啟「Rustomation」那一列的開關。若未列出，按「＋」加入 Rustomation.app。"
-            } else {
-                "請在設定中檢查啟動 Rustomation 的終端機或開發工具。"
-            },
-            granted: Access::current(),
+            grant_hint: "請開啟「Rustomation Service」。若未列出，按「＋」加入 ~/Applications/Rustomation Service.app。",
+            granted: Access::default(),
             blocked: None,
         }
     }
@@ -633,10 +641,6 @@ impl PermissionPanel {
 
 #[cfg(target_os = "macos")]
 impl Workspace {
-    fn recheck_permissions(&mut self) {
-        self.update_grants(Access::current());
-    }
-
     fn update_grants(&mut self, granted: Access) {
         self.permissions.granted = granted;
         if let Some(required) = self.permissions.blocked
@@ -649,7 +653,7 @@ impl Workspace {
 }
 
 #[cfg(target_os = "macos")]
-fn permission_panel(mut state: Signal<Workspace>, busy: bool) -> Element {
+fn permission_panel(mut state: Signal<Workspace>, busy: bool, recheck: Callback<()>) -> Element {
     let ws = state.read();
     let panel = &ws.permissions;
     let required = panel.required();
@@ -665,7 +669,7 @@ fn permission_panel(mut state: Signal<Workspace>, busy: bool) -> Element {
     rsx! {
         div { class:"permission-panel", role:"group", "aria-label":"腳本權限",
             div { class:"permission-note",
-                strong {"實際視窗權限"}
+                strong {"Rustomation Service 權限"}
                 span {"{note}"}
                 if missing != Access::default() {
                     span { class:"grant-hint", "{panel.grant_hint}" }
@@ -688,14 +692,14 @@ fn permission_panel(mut state: Signal<Workspace>, busy: bool) -> Element {
                 }
             }
             if required != Access::default() {
-                button { class:"recheck", disabled:busy, onclick:move |_|state.write().recheck_permissions(), "重新檢查" }
+                button { class:"recheck", disabled:busy, onclick:move |_|recheck.call(()), "重新檢查" }
             }
         }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn permission_panel(_: Signal<Workspace>, _: bool) -> Element {
+fn permission_panel(_: Signal<Workspace>, _: bool, _: Callback<()>) -> Element {
     rsx! { div {} }
 }
 
@@ -736,12 +740,16 @@ fn board(preview: Option<&Preview>, completed: usize) -> Element {
 mod tests {
     use super::*;
     use crate::planner::Point;
-    use crate::run::test_frame;
 
     fn plan() -> Event {
         Event::Update(Progress::Plan(Arc::new(Preview {
             window: None,
-            frame: test_frame(),
+            frame: crate::run::Frame {
+                width: 2880,
+                height: 1800,
+                anchor: Point { x: 300., y: 200. },
+                image: None,
+            },
             points: vec![Point { x: 240., y: 445. }],
             label: "武器".into(),
         })))

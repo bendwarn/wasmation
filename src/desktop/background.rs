@@ -6,7 +6,6 @@ use objc2::{
     rc::Retained,
     runtime::{NSObjectProtocol, ProtocolObject},
 };
-use objc2_app_kit::NSWorkspace;
 use objc2_core_graphics::{
     CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventType, CGMouseButton,
 };
@@ -62,24 +61,6 @@ pub(super) fn user_input_active() -> bool {
         .any(|event| CGEventSource::seconds_since_last_event_type(hid, event) < 0.35)
 }
 
-pub(super) fn front_pid() -> Option<u32> {
-    NSWorkspace::sharedWorkspace()
-        .frontmostApplication()?
-        .processIdentifier()
-        .try_into()
-        .ok()
-}
-
-pub(super) fn check_focus(target: u32, before: Option<u32>, after: Option<u32>) -> Result<()> {
-    // Switching between the user's own apps is fine. Never force the old
-    // app back to the front, even if the target appears to have activated.
-    ensure!(
-        before == Some(target) || after != Some(target),
-        "目標 App 切到前景，已停止後續點擊"
-    );
-    Ok(())
-}
-
 pub(super) fn check_delivery(
     route: ActionRoute,
     delivery: Option<ActionDeliveryMode>,
@@ -99,7 +80,6 @@ mod tests {
     #[ignore = "Requires a logged-in, idle macOS desktop"]
     fn native_idle_gap_is_detected_without_sending_events() {
         let _activity = Activity::begin();
-        assert!(front_pid().is_some());
         for _ in 0..100 {
             if !user_input_active() {
                 return;
@@ -118,12 +98,5 @@ mod tests {
         for mode in [None, Some(Unknown), Some(Foreground), Some(NotApplicable)] {
             assert!(check_delivery(ActionRoute::SyntheticEvents, mode).is_err());
         }
-    }
-
-    #[test]
-    fn changing_work_apps_is_allowed_but_target_activation_stops_the_run() {
-        assert!(check_focus(8, Some(4), Some(5)).is_ok());
-        assert!(check_focus(8, Some(8), Some(8)).is_ok());
-        assert!(check_focus(8, Some(4), Some(8)).is_err());
     }
 }

@@ -6,7 +6,7 @@ use wasmtime::{
 };
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
-wasmtime::component::bindgen!({path:"guest/wit",world:"click-script"});
+wasmtime::component::bindgen!({path:"guest/wit",world:"click-script",additional_derives:[serde::Serialize,serde::Deserialize]});
 pub use exports::automation::desktop::planner::Point;
 
 pub struct Runtime {

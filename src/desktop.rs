@@ -191,13 +191,11 @@ impl DesktopDriver for LiveWindow<'_> {
             None => crate::vision::anchor(&bytes, label, width, height)?,
         };
         self.last = Some(image);
-        #[cfg(feature = "desktop")]
         let snap = &state.images[0];
         Ok(Frame {
             width,
             height,
             anchor,
-            #[cfg(feature = "desktop")]
             image: Some(format!(
                 "data:{};base64,{}",
                 snap.mime_type, snap.data_base64
@@ -208,8 +206,7 @@ impl DesktopDriver for LiveWindow<'_> {
     fn click(&mut self, point: Point) -> Result<()> {
         ensure!(self.mode == Mode::Execute, "預覽模式不可點擊");
         Access::live(Mode::Execute).check(Access::current())?;
-        let before = self.last.as_ref().context("缺少初始快照")?;
-        let front = background::front_pid();
+        let before = self.last.take().context("缺少初始快照")?;
         let result = self
             .desktop
             .rt
@@ -234,8 +231,8 @@ impl DesktopDriver for LiveWindow<'_> {
                 before.dimensions() == after.dimensions(),
                 "視窗解析度已改變"
             );
-            background::check_focus(self.window.pid, front, background::front_pid())?;
-            if result.effect == ActionEffect::Confirmed || changed(before, &after, point) {
+            self.check_target()?;
+            if result.effect == ActionEffect::Confirmed || changed(&before, &after, point) {
                 self.last = Some(after);
                 return Ok(());
             }

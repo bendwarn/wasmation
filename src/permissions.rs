@@ -50,7 +50,7 @@ impl Permission {
     }
 }
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Access {
     pub screen_recording: bool,
     pub accessibility: bool,
@@ -125,7 +125,7 @@ impl fmt::Display for Missing {
             .join("」和「");
         write!(
             f,
-            "請為 Rustomation 或啟動 CLI 的終端機開啟「{names}」。若未列出，按「＋」加入後重新檢查。"
+            "請為 Rustomation Service 開啟「{names}」。若未列出，按「＋」加入 ~/Applications/Rustomation Service.app 後重新檢查。"
         )
     }
 }
