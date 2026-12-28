@@ -10,9 +10,11 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cua_driver_contract::{
     ActionEffect, ActionTarget, AppInfo, ClickButton, ClickInput, ClickPosition,
-    GetWindowStateInput, InputDeliveryMode, ListAppsInput, ListWindowsInput, WindowStateOutput,
+    GetWindowStateInput, InputDeliveryMode, ListAppsInput, ListWindowsInput, PressKeyInput,
+    TypeTextInput, WindowStateOutput,
 };
-use cua_driver_sdk::CuaDriver;
+use cua_driver_sdk::{CuaDriver, ToolResult};
+use rustomation::input::Chord;
 use std::{sync::Arc, time::Duration};
 
 pub struct Desktop {
@@ -141,6 +143,36 @@ impl LiveWindow<'_> {
         Ok((state, bytes))
     }
 
+    fn target(&self) -> ActionTarget {
+        ActionTarget::Window {
+            pid: self.window.pid,
+            window_id: self.window.id,
+        }
+    }
+
+    fn finish_keyboard(&mut self, result: ToolResult) -> Result<()> {
+        // Do not echo the driver's text/summary: either may include typed data.
+        ensure!(
+            !result.is_error,
+            "鍵盤派送遭拒（{}），請檢查目標視窗與輸入焦點",
+            result.error_code.as_deref().unwrap_or("unknown")
+        );
+        let action = result.action().context("缺少鍵盤派送結果")?;
+        background::check_delivery(action.route, action.delivery.as_ref().map(|d| d.mode))?;
+        ensure!(
+            matches!(
+                action.effect,
+                ActionEffect::Confirmed | ActionEffect::Unverifiable
+            ),
+            "鍵盤派送未完成（{:?}）",
+            action.effect
+        );
+        // Key events often have no observable visual effect. Don't retry, or
+        // use the old screenshot as evidence for a later click.
+        self.last = None;
+        self.check_target()
+    }
+
     fn ax_anchor(&self, state: &WindowStateOutput, label: &str, w: u32, h: u32) -> Option<Point> {
         let [left, top, width, height] = self.window.bounds;
         let mut hits = state
@@ -182,13 +214,17 @@ impl DesktopDriver for LiveWindow<'_> {
         self.check_target()?;
         // A preview can use OCR alone. Never request an AX tree if the
         // host has no Accessibility grant.
-        let tree = Access::current().accessibility;
+        let tree = !label.is_empty() && Access::current().accessibility;
         let (state, bytes) = self.capture(tree)?;
         let image = image::load_from_memory(&bytes)?.into_rgb8();
         let (width, height) = image.dimensions();
-        let anchor = match self.ax_anchor(&state, label, width, height) {
-            Some(point) => point,
-            None => crate::vision::anchor(&bytes, label, width, height)?,
+        let anchor = if label.is_empty() {
+            Point { x: 0., y: 0. }
+        } else {
+            match self.ax_anchor(&state, label, width, height) {
+                Some(point) => point,
+                None => crate::vision::anchor(&bytes, label, width, height)?,
+            }
         };
         self.last = Some(image);
         let snap = &state.images[0];
@@ -203,10 +239,48 @@ impl DesktopDriver for LiveWindow<'_> {
         })
     }
 
+    fn press_key(&mut self, raw: &str) -> Result<()> {
+        ensure!(self.mode == Mode::Execute, "預覽模式不可按鍵");
+        let chord = Chord::parse(raw)?;
+        self.check_target()?;
+        let result = self
+            .desktop
+            .rt
+            .block_on(self.desktop.driver.press_key(PressKeyInput {
+                target: Some(self.target()),
+                key: chord.key,
+                modifiers: Some(chord.modifiers),
+                session: None,
+            }))?;
+        self.finish_keyboard(result)
+    }
+
+    fn type_text(&mut self, text: &str) -> Result<()> {
+        ensure!(self.mode == Mode::Execute, "預覽模式不可輸入文字");
+        self.check_target()?;
+        let result = self
+            .desktop
+            .rt
+            .block_on(self.desktop.driver.type_text(TypeTextInput {
+                target: Some(self.target()),
+                text: text.into(),
+                session: None,
+            }))
+            .map_err(|_| anyhow::anyhow!("無法派送文字，請檢查輸入焦點"))?;
+        self.finish_keyboard(result)
+    }
+
     fn click(&mut self, point: Point) -> Result<()> {
         ensure!(self.mode == Mode::Execute, "預覽模式不可點擊");
         Access::live(Mode::Execute).check(Access::current())?;
-        let before = self.last.take().context("缺少初始快照")?;
+        let before = match self.last.take() {
+            Some(frame) => frame,
+            None => {
+                let (_, bytes) = self.capture(false)?;
+                self.check_target()?;
+                image::load_from_memory(&bytes)?.into_rgb8()
+            }
+        };
         let result = self
             .desktop
             .rt

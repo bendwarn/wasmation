@@ -69,6 +69,7 @@ pub enum Reply {
     Frame(Frame),
     Message(String),
     Clicked(usize),
+    KeySent(usize),
     Done,
     Missing { required: Access, granted: Access },
     Error(String),

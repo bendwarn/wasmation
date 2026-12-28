@@ -28,7 +28,7 @@ impl Permission {
     pub fn reason(self) -> &'static str {
         match self {
             Self::ScreenRecording => "讀取視窗標題或擷取畫面定位文字",
-            Self::Accessibility => "將 plan() 產生的點位送到實際視窗",
+            Self::Accessibility => "對指定視窗點擊、按鍵或輸入文字",
         }
     }
 
@@ -63,7 +63,7 @@ impl Access {
     };
 
     pub fn live(mode: Mode) -> Self {
-        Usage::CLICK_SCRIPT.live(mode)
+        Usage::INPUT_SCRIPT.live(mode)
     }
 
     pub fn current() -> Self {
@@ -141,7 +141,7 @@ pub struct Usage {
 }
 
 impl Usage {
-    const CLICK_SCRIPT: Self = Self {
+    const INPUT_SCRIPT: Self = Self {
         target: false,
         anchor: true,
         plan: true,
@@ -149,9 +149,9 @@ impl Usage {
 
     pub fn inspect(source: &Source) -> Result<Self> {
         let Source::Rust(text) = source else {
-            // Every compatible click-script exports anchor-text and plan.
+            // Keyboard-only scripts still capture the window for validation.
             // The optional target has no additional permission cost.
-            return Ok(Self::CLICK_SCRIPT);
+            return Ok(Self::INPUT_SCRIPT);
         };
         let file = syn::parse_file(text).context("Rust 語法尚未完整，暫時無法估算權限")?;
         let mut usage = Self::default();
@@ -169,7 +169,7 @@ impl Usage {
 
     pub fn live(self, mode: Mode) -> Access {
         Access {
-            screen_recording: self.target || self.anchor,
+            screen_recording: self.target || self.anchor || self.plan,
             accessibility: self.plan && mode == Mode::Execute,
         }
     }
@@ -203,7 +203,7 @@ mod tests {
         assert_eq!(
             inspect("fn plan() {}").live(Mode::Execute),
             Access {
-                screen_recording: false,
+                screen_recording: true,
                 accessibility: true
             }
         );

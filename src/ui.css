@@ -156,8 +156,8 @@ textarea {
 .facts strong { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .facts span { font:12px var(--mono); white-space:nowrap; color:#68767f; }
 .steps { display:grid; grid-template-columns:repeat(auto-fit,minmax(119px,1fr)); gap:8px 5px; }
-.steps span { display:flex; align-items:center; gap:6px; font:12px var(--mono); }
-.steps b { font-size:10px; display:grid; place-items:center; width:20px; height:20px; border-radius:6px; color:white; background:var(--accent); }
+.steps span { overflow-wrap:anywhere; min-width:0; display:flex; align-items:center; gap:6px; font:12px var(--mono); }
+.steps b { flex-shrink:0; font-size:10px; display:grid; place-items:center; width:20px; height:20px; border-radius:6px; color:white; background:var(--accent); }
 footer { background:white; border-top:1px solid var(--line); padding:14px 24px; gap:16px; min-height:56px; font-size:13px; }
 footer b { color:#177566; flex-shrink:0; }
 footer b:before { content:""; display:inline-block; background:currentColor; width:8px; height:8px; border-radius:50%; margin-right:8px; }

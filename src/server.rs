@@ -161,7 +161,7 @@ impl Service {
                 image,
             } => {
                 ensure!(
-                    !label.trim().is_empty() && label.len() <= 256,
+                    label.is_empty() || (!label.trim().is_empty() && label.len() <= 256),
                     "定位文字無效"
                 );
                 let mut frame = desktop.bind(&window, mode).locate(&label)?;
@@ -193,7 +193,7 @@ impl Service {
         *self.job.lock().unwrap() = JobState {
             status: Status {
                 running: true,
-                total: plan.points.len(),
+                total: plan.actions.len(),
                 message: "正在核對目標".into(),
                 completed: 0,
             },
@@ -228,10 +228,14 @@ impl Service {
                 let mut job = self.job.lock().unwrap();
                 let s = &mut job.status;
                 match progress {
-                    Progress::Clicked(n) => {
+                    Progress::Sent(n) => {
                         s.completed = n;
                         s.message = "背景執行中".into();
-                        Reply::Clicked(n)
+                        if plan.actions[n - 1].point().is_some() {
+                            Reply::Clicked(n)
+                        } else {
+                            Reply::KeySent(n)
+                        }
                     }
                     Progress::Status(text) => {
                         s.message = text.clone();
@@ -260,7 +264,7 @@ impl Service {
 mod tests {
     use super::*;
     use rustomation::{
-        planner::Point,
+        planner::{Action, Point},
         run::{Frame, Window},
     };
     use std::io::Write;
@@ -293,7 +297,10 @@ mod tests {
                         anchor,
                         image: None,
                     },
-                    points: vec![anchor, Point { x: 50., y: 50. }],
+                    actions: vec![
+                        Action::Click(anchor),
+                        Action::Click(Point { x: 50., y: 50. }),
+                    ],
                 },
             }
         }

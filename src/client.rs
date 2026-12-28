@@ -77,7 +77,7 @@ fn connect(start: bool) -> Result<UnixStream> {
 
 fn read(stream: &mut UnixStream) -> Result<Reply> {
     ipc::receive::<Reply>(stream, MAX_REPLY)
-        .context("服務連線中斷，請檢查 ~/.rustomation/clients 與服務狀態，勿直接重送點擊")?
+        .context("服務連線中斷，請檢查 ~/.rustomation/clients 與服務狀態，勿直接重送操作")?
         .checked()
 }
 
@@ -176,7 +176,7 @@ impl DesktopDriver for Remote {
         cancel: &Cancel,
         report: &mut dyn FnMut(Progress),
     ) -> Result<()> {
-        ensure!(self.mode == Mode::Execute, "預覽模式不可點擊");
+        ensure!(self.mode == Mode::Execute, "預覽模式不可派送操作");
         let mut stream = connect(true)?;
         let mut plan = plan.clone();
         plan.frame.image = None;
@@ -211,7 +211,7 @@ impl DesktopDriver for Remote {
             let _until_done = tx;
             loop {
                 match read(&mut stream)? {
-                    Reply::Clicked(n) => report(Progress::Clicked(n)),
+                    Reply::Clicked(n) | Reply::KeySent(n) => report(Progress::Sent(n)),
                     Reply::Message(msg) => report(Progress::Status(msg)),
                     Reply::Done => return Ok(()),
                     _ => bail!("無效的執行回覆"),

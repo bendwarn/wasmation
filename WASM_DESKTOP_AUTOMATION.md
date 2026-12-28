@@ -1,6 +1,6 @@
 # Dioxus 桌面自動化平台
 
-**使用者寫好一份 `.rs`，由腳本選窗或手動指定視窗，按「背景執行」就能開始操作。** Dioxus Desktop 負責介面，Rust 宿主在需要時呼叫 Cargo 編譯腳本，再用 Wasmtime 執行元件，最後透過 Unix socket 把點擊計畫交給獨立的 Rustomation Service。由服務內的 Cua Driver 操作指定視窗。更新腳本不用重編桌面 App，通常也不用重新向 macOS 授權。
+**使用者寫好一份 `.rs`，由腳本選窗或手動指定視窗，按「背景執行」就能開始操作。** Dioxus Desktop 負責介面，Rust 宿主在需要時呼叫 Cargo 編譯腳本，再用 Wasmtime 執行元件，最後透過 Unix socket 把操作計畫交給獨立的 Rustomation Service。由服務內的 Cua Driver 操作指定視窗。更新腳本不用重編桌面 App，通常也不用重新向 macOS 授權。
 
 桌面版位於 `dist/service/Rustomation.app`，授權服務安裝在 `~/Applications/Rustomation Service.app`。[Rust 腳本](script/click_beast_grid.rs) 以 Brave 的 Bundle ID 和「神姬計劃X」標題選窗，沿用舊 Swift 版的量測值。兩張既有截圖都已驗證 6 × 3 格規則。缺少權限時，預覽會停止並提示授權。建置和操作方式見 [README](README.md)，啟動前請確認[背景執行的視窗條件](README.md#一邊工作一邊執行)。
 
@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 背景執行 | 編譯或重用元件，定位視窗後依選項縮小，Dock 顯示進度 | 通過檢查後等候輸入空檔再送出點擊，無須先按預覽。 |
 | 預覽 | 走相同的編譯與定位流程，最後顯示帶編號的截圖 | 可以讀取視窗，點擊次數固定為零。 |
-| 停止 | 顯示已停止及已確認的點擊數 | 丟棄晚到的編譯或計算結果，停止派送後續操作。已送出的事件無法撤回。 |
+| 停止 | 顯示已停止及已派送的步數 | 丟棄晚到的編譯或計算結果，停止派送後續操作。已送出的事件無法撤回。 |
 
 ### 循序圖｜誰在什麼時候做事
 
@@ -55,30 +55,34 @@ sequenceDiagram
         H->>H: 若有 target()，檢查指定視窗符合條件
     end
     H->>W: anchor-text()
-    W-->>H: 武器
+    W-->>H: 武器（純鍵盤可無定位文字）
     H->>S: 定位指定視窗與文字
     S->>D: 檢查授權並讀取指定視窗
     D-->>S: 無障礙樹與截圖
-    S->>S: 找出文字中心，必要時用 Vision
+    S->>S: 有定位文字才找中心，必要時用 Vision
     S-->>H: 定位點、截圖尺寸、預覽圖（GUI）
-    H->>W: plan(定位點, 寬, 高)
-    W-->>H: 18 個有序點位
-    H->>H: 檢查座標、目標與取消狀態
+    H->>W: actions(定位點, 寬, 高)，由範本呼叫 plan
+    W-->>H: 有序操作清單（格子範例為 18 個點擊）
+    H->>H: 驗證每步操作、目標與取消狀態
     alt 預覽
         H-->>UI: 顯示截圖與編號，結束
     else 背景執行
         H-->>UI: 計畫通過，依使用者選項縮到 Dock
-        H->>S: 送出綁定視窗、定位文字、尺寸與全部點位
+        H->>S: 送出綁定視窗、定位文字、尺寸與操作清單
         S->>S: 重新驗證視窗、定位、座標與授權
-        loop 依序處理各點
+        loop 依序處理每一步
             opt 正在打字、捲動、拖曳或使用快捷鍵
                 S->>S: 等待輸入空檔，重查定位與取消狀態
             end
             S->>S: 核對權限、視窗與取消狀態
-            S->>D: click(指定視窗, 截圖座標, background)
-            D->>B: 對目標視窗派送點擊
+            alt 點擊
+                S->>D: click(指定視窗, 截圖座標, background)
+            else 按鍵或文字
+                S->>D: press_key 或 type_text，指定 PID 和視窗 ID
+            end
+            D->>B: 對目標視窗派送操作
             D-->>S: 派送方式與結果
-            S->>S: 核對視窗、背景派送與點擊效果
+            S->>S: 核對視窗和背景派送，點擊另查效果
             S-->>H: 用戶端仍連線時回傳進度
             H-->>UI: 更新進度與 Dock 標記
         end
@@ -110,15 +114,15 @@ flowchart TD
     Match -->|是| Access{"視窗符合條件且權限有效？"}
     Auto -->|手動| Access
     Access -->|否| Halt
-    Access -->|是| Observe["擷取指定視窗，定位文字並計算點位"]
-    Observe --> Valid{"定位與點位有效？"}
+    Access -->|是| Observe["擷取指定視窗，按需定位並計算操作"]
+    Observe --> Valid{"定位與操作有效？"}
     Valid -->|否| Halt
     Valid -->|是| Mode{"本次模式？"}
-    Mode -->|預覽| Preview(["顯示編號，零點擊"])
-    Mode -->|執行| Compare{"已有預覽且目標或點位改變？"}
+    Mode -->|預覽| Preview(["顯示操作順序，不派送"])
+    Mode -->|執行| Compare{"已有預覽且目標或操作改變？"}
     Compare -->|是| Preview
     Compare -->|否| StartRun["開始背景執行，依選項縮小編輯器"]
-    StartRun --> Submit{"服務重新驗證整批點位和定位成功？"}
+    StartRun --> Submit{"服務重新驗證整批操作和定位成功？"}
     Submit -->|否| Stop
     Submit -->|是| Input{"手動輸入中？"}
     Input -->|是| Wait["等待操作空檔，期間可停止"]
@@ -127,21 +131,21 @@ flowchart TD
     CheckAnchor -->|是| Guard
     Input -->|否| Guard{"目標仍有效且未取消？"}
     Guard -->|否| Stop(["停止，不再派送"])
-    Guard -->|是| Click["Cua 送出下一個點擊"]
-    Click --> Result{"確認背景派送、視窗仍有效且點擊生效？"}
+    Guard -->|是| Click["Cua 送出下一個點擊、按鍵或文字"]
+    Click --> Result{"視窗有效、背景派送成功且通過對應檢查？"}
     Result -->|否或結果不明| Stop
-    Result -->|是| More{"還有點位？"}
+    Result -->|是| More{"還有操作？"}
     More -->|有| Input
     More -->|無| Done(["完成"])
 ```
 
 [macOS 背景執行](src/desktop/background.rs) 在綁定執行目標時，以 `NSProcessInfo` 登記使用者發起的工作，允許系統正常休眠。工作完成、中止或失敗時會釋放登記。宿主透過 Core Graphics 查詢按鈕、修飾鍵狀態與最近輸入時間，沒有安裝鍵盤監聽器。Cua 仍可能在背景派送期間短暫改變焦點。目標 App 進入前景仍可繼續，只要綁定的視窗有效且服務確認為背景派送。服務不會強制切回原本的 App。
 
-同一時間服務僅接受一個桌面操作，其他用戶端仍能查詢狀態和停止工作。按下停止會設定用戶端取消旗標，若已提交則透過 socket 通知服務。編譯中可以停止 Cargo，已進行的原生呼叫則需等待返回。每次點擊前會再次檢查取消旗標。若 Cua 回報無法驗證，宿主最多讀取兩次畫面，檢查點擊區域是否變化。動畫也會造成變化，這項判斷仍需在實際應用程式校準。
+同一時間服務僅接受一個桌面操作，其他用戶端仍能查詢狀態和停止工作。按下停止會設定用戶端取消旗標，若已提交則透過 socket 通知服務。編譯中可以停止 Cargo，已進行的原生呼叫則需等待返回。每步前會再次檢查取消旗標。若 Cua 回報無法驗證點擊效果，宿主最多讀取兩次畫面，檢查點擊區域是否變化。動畫也會造成變化，這項判斷仍需在實際應用程式校準。
 
 ### 從單一 `.rs` 產生可載入的元件
 
-使用者需提供 `anchor_text()` 和 `plan(...)`，可加上 `target()` 宣告視窗條件。平台維護一份小型 Rust 函式庫範本，提供 `Point`、`Cargo.toml`、`Cargo.lock`、WIT 和 [`wit-bindgen` 匯出程式碼][guest-bindgen]。執行時將編輯器快照放入範本的 `src/script.rs`，再把編譯錯誤的行號映射回使用者的檔案。一般只有 `fn main()` 的程式需要先改成這份介面。
+使用者需提供 `plan(...)`，計畫含點擊時還需要 `anchor_text()`，可加上 `target()` 宣告視窗條件。平台維護一份小型 Rust 函式庫範本，提供 `Action`、`Point`、`WindowSelector`、`Cargo.toml`、`Cargo.lock`、WIT 和 [`wit-bindgen` 匯出程式碼][guest-bindgen]。執行時將編輯器快照放入範本的 `src/script.rs`，再把編譯錯誤的行號映射回使用者的檔案。一般只有 `fn main()` 的程式需要先改成這份介面。
 
 範例直接見 [click_beast_grid.rs](script/click_beast_grid.rs)。編輯器和 WASM 範本共用這份原始碼。檔案從父模組匯入 WIT 產生的 `Point`，宿主負責預覽、停止和檢查視窗。
 
@@ -153,7 +157,7 @@ cargo build --locked --lib --target wasm32-wasip2 --message-format=json
 
 - **首次建置**需有 Rust、Cargo、`wasm32-wasip2` 標準函式庫及範本依賴。缺少目標時，顯示 `rustup target add wasm32-wasip2` 的安裝提示。若直接載入相容的 `.wasm`，略過 Cargo。
 - **建置成功**須同時核對退出狀態及 [Cargo JSON 訊息][cargo-json]。只讀取本次目標套件的 `compiler-artifact` 內的 `.wasm`。失敗時顯示 `compiler-message` 和工具錯誤，不從輸出目錄撿舊檔。
-- **重複執行**以原始碼、範本、WIT、鎖定依賴、Rust 工具鏈、目標與建置選項辨識版本。命中快取可跳過 Cargo 建置，仍會讀取工具鏈版本。每次仍建立新的 Store 與實例，重新取得視窗狀態並計算點位，避免沿用過期座標。
+- **重複執行**以原始碼、範本、WIT、鎖定依賴、Rust 工具鏈、目標與建置選項辨識版本。命中快取可跳過 Cargo 建置，仍會讀取工具鏈版本。每次仍建立新的 Store 與實例，重新取得視窗狀態並規劃操作，避免沿用過期座標。
 - **編譯與執行分開管理。** Cargo 的[建置腳本][cargo-scripts]和[程序巨集][rust-macros]會在宿主上執行。第一版只編譯自有原始碼與信任的範本依賴。Wasmtime 的限制從載入元件才開始適用。
 
 ## 架構與分工
@@ -176,9 +180,9 @@ flowchart TD
     Host -->|需要編譯時提供 .rs| Build
     Build -->|.wasm 或編譯診斷| Host
     Host -->|WIT 傳入定位點及圖片尺寸| Wasm
-    Wasm -->|依序回傳點擊位置| Host
+    Wasm -->|依序回傳點擊、按鍵與文字| Host
     Host <-->|本機 Unix socket| Service
-    Service -->|擷取視窗與送出點擊| Driver
+    Service -->|擷取視窗與送出操作| Driver
     Driver --> App
     Driver -->|視窗快照| Service
     Service -->|需要文字定位時傳入截圖| OCR
@@ -190,7 +194,7 @@ flowchart TD
 | Dioxus 介面 | 編輯 Rust、選擇視窗、標示錯誤行號、顯示預覽和執行進度 | 介面送出指令並接收事件。編譯、OCR 和 WASM 計算交給背景工作，避免卡住停止按鈕。 |
 | Rust 宿主 | 綁定目標視窗、排程、取消、驗證結果 | 第一版一次跑一個任務。預覽和執行共用同一套定位與驗證邏輯。 |
 | WASM 執行環境 | 載入符合 WIT 的元件，執行腳本規則 | 共用 Wasmtime Engine，啟用 `consume_fuel`。每次執行建立獨立 Store，透過 [`set_fuel`][wasmtime-store] 限制運算量。 |
-| 桌面操作 | 使用 Cua 取得[視窗快照][cua-state]、無障礙元素與截圖，送出指定視窗的點擊 | 用平台自己的 `DesktopDriver` 介面隔離 SDK 型別，測試時可替換為只記錄操作的實作。 |
+| 桌面操作 | 使用 Cua 取得[視窗快照][cua-state]、無障礙元素與截圖，將點擊、按鍵和文字送往指定視窗 | 用平台自己的 `DesktopDriver` 介面隔離 SDK 型別，測試時可替換為只記錄操作的實作。 |
 | 文字辨識 | 在 macOS 使用 Apple Vision，沿用繁體中文與英文辨識設定 | 從 Cua 取得同一張截圖，輸出左上角為原點的像素座標。更換 OCR 實作時維持相同座標契約。 |
 
 ## 本機服務協定
@@ -207,9 +211,11 @@ macOS 提供對端的使用者和程序身分。服務只接受執行檔路徑�
 | `permissions` | 傳入布林值 `request`。只有 `true` 才要求 macOS 授權。 |
 | `apps`、`windows` | 取得可用的應用程式或可見視窗。 |
 | `locate` | 提供 `window`、`label`、`mode` 與 `image`。回傳像素寬高、定位點和選用的預覽圖。 |
-| `run` | 提交 `plan` 與 `detach`。服務重新定位並驗證整批點位，再串流回傳 `message`、`clicked` 與最後的 `done` 或錯誤。 |
+| `run` | 提交 `plan` 與 `detach`。服務重新定位並驗證整批操作，再串流回傳 `message`、`clicked` 或 `key_sent`（已派送步數） 與最後的 `done` 或錯誤。 |
 
-用戶端只傳點擊計畫，服務不接受原始碼、WASM 或 Shell 命令。服務持有本次操作的取消旗標。CLI 連線斷開時取消，GUI 送出完整計畫後可離線。要在原連線停止工作，可寫入一個位元組 `0x01`。也可用另一個連線傳送 `stop`。回覆中斷時先查詢狀態，避免重複派送。服務退出不會將任務存入磁碟或自動重播。
+`plan.actions` 依順序傳送 `{"Click":{"x":12,"y":20}}`、`{"PressKey":"cmd+a"}` 或 `{"TypeText":"Rust"}`。舊用戶端的 `plan.points` 仍能解讀成點擊。鍵盤文字會透過本機 socket 傳送，CLI 的預覽結果會省略文字內容。
+
+用戶端只傳操作計畫，服務不接受原始碼、WASM 或 Shell 命令。服務持有本次操作的取消旗標。CLI 連線斷開時取消，GUI 送出完整計畫後可離線。要在原連線停止工作，可寫入一個位元組 `0x01`。也可用另一個連線傳送 `stop`。回覆中斷時先查詢狀態，避免重複派送。服務退出不會將任務存入磁碟或自動重播。
 
 ## Rust 如何嵌入 Cua Driver
 
@@ -222,7 +228,7 @@ cua-driver-sdk = { git = "https://github.com/trycua/cua.git", rev = "0ed7da29a62
 ```
 
 1. **首次列出視窗時**檢查系統授權。通過後使用 [`CuaDriver::create(None)`][cua-create] 在服務程序內建立 Driver，讓任務共用同一個實例。
-2. **執行時**由轉接層呼叫 [`list_windows`、`get_window_state` 和 `click`][cua-methods]。宿主持有程序 ID、視窗 ID 與快照，腳本只處理自己的計算資料。
+2. **執行時**由轉接層呼叫 [`list_windows`、`get_window_state`、`click`、`press_key` 和 `type_text`][cua-methods]。宿主持有程序 ID、視窗 ID 與快照，腳本只處理自己的計算資料。
 3. **關閉服務時**先確認沒有進行中的桌面操作，再呼叫 [`shutdown().await`][cua-shutdown]。
 
 ### 建置前檢查
@@ -232,13 +238,13 @@ cua-driver-sdk = { git = "https://github.com/trycua/cua.git", rev = "0ed7da29a62
 
 ## macOS 權限與腳本更新
 
-[權限分析模組](src/permissions.rs) 在編輯時用 `syn` 解析 Rust 頂層函式，不會編譯或執行編輯中的程式。文字、註解、巢狀函式和其他型別的方法不會觸發同名規則。巨集及條件編譯可能讓靜態估算不完整。CLI 對 WASM 只驗證 `click-script` 介面，無須實例化或呼叫 `target()`。Dioxus 開啟 WASM 時先顯示該介面的估算，預覽或執行才驗證元件。
+[權限分析模組](src/permissions.rs) 在編輯時用 `syn` 解析 Rust 頂層函式，不會編譯或執行編輯中的程式。文字、註解、巢狀函式和其他型別的方法不會觸發同名規則。巨集及條件編譯可能讓靜態估算不完整。CLI 對 WASM 檢查 `input-script` 或舊版 `click-script` 介面，無須實例化或呼叫 `target()`。Dioxus 開啟 WASM 時先顯示該介面的估算，預覽或執行才驗證元件。
 
 | 情境 | 權限檢查 |
 |---|---|
 | 本機圖片預覽 | 不操作桌面，不要求權限 |
 | 視窗清單、`target()`、`anchor_text()` | 螢幕錄製用於讀取標題與畫面。沒有輔助使用時，預覽略過無障礙樹，改用 Vision 辨識截圖。 |
-| 真實執行 `plan()` 點位 | 定位需要螢幕錄製，背景點擊另需輔助使用。每次點擊前重查，撤銷後停止。 |
+| 真實執行 `plan()` | 讀取視窗需要螢幕錄製，點擊、按鍵和文字另需輔助使用。每步前重查，撤銷後停止。 |
 
 介面對每項缺少的權限產生設定連結。操作若因缺少權限被拒，權限列優先顯示該操作的實際需求。一般編譯或驅動錯誤不會被當成權限問題。回到 App 時會重查，不自動續跑已停止的操作。
 
@@ -251,29 +257,20 @@ cua-driver-sdk = { git = "https://github.com/trycua/cua.git", rev = "0ed7da29a62
 | 更新 GUI、CLI 或服務 | GUI 和 CLI 沿用已登記路徑。預設安裝流程保留已授權的服務，若只更新服務且使用 ad hoc 簽章，可能需重新授權，詳見 [Apple 對程式身分的說明][apple-tcc]。 |
 | 日後開放第三方腳本 | 另行設計可讀取的視窗與允許的操作。由宿主限制可呼叫的介面，避免把完整 Driver 傳給外掛。 |
 
-## 第一版腳本介面
+## Rust 腳本介面
 
-以 [WIT][wit] 定義一個「文字定位後依序點擊」的腳本。腳本提供要找的文字，例如「武器」。宿主定位後，將該文字的中心點及截圖尺寸交給腳本。腳本回傳有序的點擊位置或錯誤訊息。
+[腳本範本](guest/src/lib.rs) 定義 Rust API。在專案根目錄執行 `cargo doc --manifest-path guest/Cargo.toml --locked --no-deps --open` 可閱讀 rustdoc。[WIT 定義](guest/wit/desktop.wit) 將新舊元件分成兩種介面。
 
-```wit
-package automation:desktop@0.1.0;
+| WIT world | 元件匯出與宿主行為 |
+| --- | --- |
+| `input-script` | `anchor-text` 回傳選填文字，`actions` 回傳依序執行的 `click`、`press-key` 或 `type-text`。未提供定位文字時略過 OCR，原點傳入 `plan`，禁止點擊。 |
+| `click-script` | 舊元件匯出 `planner`。宿主將 `plan` 回傳的座標逐一轉為點擊，保留原順序。 |
 
-interface planner {
-    record point {
-        x: f64,
-        y: f64,
-    }
+Rust 腳本只需提供 `plan`，回傳 `Result<Vec<Action>, String>` 或舊有的 `Result<Vec<Point>, String>`。範本另支援 `target()`。每批至多 256 步，輸入文字合計至多 16 KiB。用戶端和服務都在派送前檢查整批計畫。預覽比對涵蓋操作順序、按鍵名稱及完整文字。
 
-    anchor-text: func() -> string;
-    plan: func(anchor: point, width: u32, height: u32) -> result<list<point>, string>;
-}
+[鍵盤範例](script/keyboard.rs) 將文字和快捷鍵送往指定視窗。實際接收輸入的欄位由 App 焦點決定。服務要求 Cua 回報背景派送，未能確認路徑或派送遭拒就停止，不會重送。按鍵可能沒有畫面變化，效果無從得知時只計為已派送，不保證 App 已接受輸入。
 
-world click-script {
-    export planner;
-}
-```
-
-宿主以 `wasmtime::component::bindgen!` 產生 Rust 綁定，載入匯出 `planner` 的 WASM 元件。Rust 標準函式庫可能帶入 WASI 介面。宿主連結 [WASI Preview 2][wasi-linker] 時使用[受限的執行環境][wasi-ctx]，不開放本機目錄、外部網路或直接鍵鼠操作。日後若腳本需要根據點擊後的畫面決定下一步，再擴充 WIT 介面。
+宿主以 `wasmtime::component::bindgen!` 產生 Rust 綁定。Rust 標準函式庫可能帶入 WASI 介面。宿主連結 [WASI Preview 2][wasi-linker] 時使用[受限的執行環境][wasi-ctx]，不開放本機目錄、外部網路或直接鍵鼠操作。日後若腳本需要根據點擊後的畫面決定下一步，再擴充 WIT 介面。
 
 ## 如何選擇視窗
 

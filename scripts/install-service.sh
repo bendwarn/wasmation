@@ -46,7 +46,7 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSUIElement</key><true/>
-  <key>NSAccessibilityUsageDescription</key><string>依照你提交的點位操作指定視窗。</string>
+  <key>NSAccessibilityUsageDescription</key><string>依照腳本在指定視窗點擊、按鍵或輸入文字。</string>
   <key>NSScreenCaptureUsageDescription</key><string>擷取指定視窗，辨識定位文字和檢查操作結果。</string>
 </dict>
 </plist>

@@ -1,11 +1,11 @@
 //! One run owns one immutable script, one window and one cancellation flag.
 use crate::{
     compiler,
-    planner::{Point, Runtime, Script},
+    input::validate,
+    planner::{Action, Point, Runtime, Script},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
-    collections::HashSet,
     path::Path,
     sync::{
         Arc,
@@ -14,6 +14,7 @@ use std::{
 };
 
 #[derive(Clone, Default)]
+/// 一次執行共用的停止旗標。複製後仍指向同一旗標。
 pub struct Cancel(Arc<AtomicU8>);
 impl Cancel {
     const PENDING: u8 = 0;
@@ -54,6 +55,7 @@ impl Cancel {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// 一次執行所綁定的視窗身分、標題與範圍。
 pub struct Window {
     pub pid: u32,
     pub id: u64,
@@ -64,12 +66,14 @@ pub struct Window {
 }
 #[cfg(feature = "desktop")]
 #[derive(Clone, Debug, PartialEq)]
+/// 由腳本查詢唯一符合的視窗，或在編輯器中明確指定。
 pub enum Target {
     Script,
     Window(Window),
 }
 
 #[derive(Clone)]
+/// 任務啟動時固定的 Rust 原始碼或 WASM 元件內容。
 pub enum Source {
     Rust(String),
     Component(Vec<u8>),
@@ -77,12 +81,14 @@ pub enum Source {
 
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// 預覽只計算操作，執行模式才會提交計畫。
 pub enum Mode {
     Preview,
     Execute,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+/// 以像素表示的截圖尺寸和定位點。純鍵盤腳本省略定位時使用原點。
 pub struct Frame {
     pub width: u32,
     pub height: u32,
@@ -98,30 +104,40 @@ impl Frame {
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+/// 綁定目標和畫面尺寸的完整計畫。序列化時包含實際輸入文字，請勿直接寫入日誌。
 pub struct Preview {
     pub window: Option<Window>,
     pub frame: Frame,
-    pub points: Vec<Point>,
+    #[serde(alias = "points", deserialize_with = "crate::input::decode_actions")]
+    /// 按派送順序排列，點擊、按鍵與文字各算一步。
+    pub actions: Vec<Action>,
     pub label: String,
 }
 
 impl Preview {
+    /// 比對重新規劃的結果。座標各軸容許 1 像素差異，文字和按鍵必須完全相同。
     pub fn matches(&self, other: &Self) -> bool {
         self.window == other.window
             && self.label == other.label
             && self.frame.aligned(&other.frame)
-            && self.points.len() == other.points.len()
+            && self.actions.len() == other.actions.len()
             && self
-                .points
+                .actions
                 .iter()
-                .zip(&other.points)
-                .all(|(&a, &b)| close(a, b))
+                .zip(&other.actions)
+                .all(|(a, b)| match (a, b) {
+                    (Action::Click(a), Action::Click(b)) => close(*a, *b),
+                    (Action::PressKey(a), Action::PressKey(b))
+                    | (Action::TypeText(a), Action::TypeText(b)) => a == b,
+                    _ => false,
+                })
     }
 }
 fn close(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() <= 1.0 && (a.y - b.y).abs() <= 1.0
 }
 
+/// 供宿主預覽、提交及派送操作的介面。未實作鍵盤功能的驅動會拒絕鍵盤操作。
 pub trait DesktopDriver {
     fn window(&self) -> Option<&Window> {
         None
@@ -132,23 +148,34 @@ pub trait DesktopDriver {
     }
     fn check_target(&mut self) -> Result<()>;
     fn click(&mut self, point: Point) -> Result<()>;
+    /// 向綁定視窗送出單一按鍵或快捷鍵，無法安全派送時回傳錯誤。
+    fn press_key(&mut self, _: &str) -> Result<()> {
+        anyhow::bail!("此模式不支援按鍵")
+    }
+    /// 向綁定視窗輸入 Unicode 文字，避免在回報中包含實際文字。
+    fn type_text(&mut self, _: &str) -> Result<()> {
+        anyhow::bail!("此模式不支援文字輸入")
+    }
     fn submit(
         &mut self,
         plan: &Preview,
         cancel: &Cancel,
         report: &mut dyn FnMut(Progress),
     ) -> Result<()> {
-        cancel.dispatch_points(plan, self, report)
+        cancel.dispatch_actions(plan, self, report)
     }
 }
 
+/// 程序內的進度事件。用戶端可用 [`Progress::Plan`] 顯示完整步驟。
 pub enum Progress {
     Status(String),
     Plan(Arc<Preview>),
     Dispatching,
-    Clicked(usize),
+    /// 已派送的累計步數，接收端 App 可能尚未套用操作。
+    Sent(usize),
 }
 
+/// 一次腳本預覽或執行。先 [`Job::prepare`]，選窗後再 [`Job::run_prepared`]。
 pub struct Job {
     pub source: Source,
     pub mode: Mode,
@@ -157,6 +184,7 @@ pub struct Job {
 }
 
 impl Job {
+    /// 需要時編譯原始碼，再載入新實例。失敗時不會沿用舊元件。
     pub fn prepare(
         &self,
         rt: &Runtime,
@@ -189,6 +217,7 @@ impl Job {
         Ok(script)
     }
 
+    /// 檢查視窗、定位與整批操作。執行計畫和既有預覽不符時只更新預覽。
     pub fn run_prepared(
         &self,
         mut script: Script,
@@ -199,21 +228,25 @@ impl Job {
         let window = driver.window().cloned();
         ensure!(
             self.mode == Mode::Preview || window.is_some(),
-            "執行點擊需要指定實際視窗"
+            "執行操作需要指定實際視窗"
         );
         if let (Some(w), Some(rule)) = (&window, &script.target) {
             ensure!(rule.matches(w), "指定視窗不符合腳本的 target()，已停止");
         }
         let label = script.anchor()?;
-        report(Progress::Status(format!("定位「{label}」")));
+        report(Progress::Status(if label.is_empty() {
+            "讀取鍵盤目標視窗".into()
+        } else {
+            format!("定位「{label}」")
+        }));
         let frame = driver.locate(&label)?;
         self.cancel.check()?;
-        let points = script.plan(frame.anchor, frame.width, frame.height)?;
-        validate(&points, frame.width, frame.height)?;
+        let actions = script.plan(frame.anchor, frame.width, frame.height)?;
+        validate(&actions, frame.width, frame.height, &label)?;
         let plan = Arc::new(Preview {
             window,
             frame,
-            points,
+            actions,
             label,
         });
         self.dispatch(plan, driver, &mut report)
@@ -234,7 +267,7 @@ impl Job {
         if self.mode == Mode::Preview {
             return Ok(());
         }
-        ensure!(!changed, "定位或點位已變更，已更新預覽，未送出操作");
+        ensure!(!changed, "定位或操作已變更，已更新預覽，未送出操作");
         report(Progress::Dispatching);
         self.cancel.check()?;
         driver.submit(&plan, &self.cancel, report)
@@ -254,28 +287,32 @@ impl Cancel {
             plan.window.is_some() && plan.window.as_ref() == driver.window(),
             "未綁定目標視窗"
         );
-        ensure!(
-            !plan.label.trim().is_empty() && plan.label.len() <= 256,
-            "定位文字無效"
-        );
-        validate(&plan.points, plan.frame.width, plan.frame.height)?;
+        validate(
+            &plan.actions,
+            plan.frame.width,
+            plan.frame.height,
+            &plan.label,
+        )?;
         let fresh = driver.locate(&plan.label)?;
         ensure!(plan.frame.aligned(&fresh), "送出前定位已改變，請重新預覽");
-        self.dispatch_points(plan, driver, report)
+        self.dispatch_actions(plan, driver, report)
     }
 
-    fn dispatch_points(
+    fn dispatch_actions(
         &self,
         plan: &Preview,
         driver: &mut (impl DesktopDriver + ?Sized),
         report: &mut dyn FnMut(Progress),
     ) -> Result<()> {
-        for (index, &point) in plan.points.iter().enumerate() {
+        for (index, action) in plan.actions.iter().enumerate() {
             self.await_input_gap(plan, driver, report)?;
-            driver
-                .click(point)
-                .with_context(|| format!("第 {} 點未能確認，已停止，不會重試", index + 1))?;
-            report(Progress::Clicked(index + 1));
+            match action {
+                Action::Click(point) => driver.click(*point),
+                Action::PressKey(key) => driver.press_key(key),
+                Action::TypeText(text) => driver.type_text(text),
+            }
+            .with_context(|| format!("第 {} 步未能確認，已停止，不會重試", index + 1))?;
+            report(Progress::Sent(index + 1));
         }
         Ok(())
     }
@@ -318,21 +355,6 @@ impl Cancel {
             }
         }
     }
-}
-
-fn validate(points: &[Point], width: u32, height: u32) -> Result<()> {
-    ensure!(
-        !points.is_empty() && points.len() <= 256,
-        "每次計畫需包含 1 至 256 個點"
-    );
-    let mut seen = HashSet::new();
-    for (i, p) in points.iter().enumerate() {
-        if !(0.0..width as f64).contains(&p.x) || !(0.0..height as f64).contains(&p.y) {
-            bail!("第 {} 點座標無效或越界", i + 1);
-        }
-        ensure!(seen.insert((p.x as u32, p.y as u32)), "第 {} 點重複", i + 1);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

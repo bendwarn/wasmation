@@ -17,6 +17,7 @@ impl Job {
 struct Recorder {
     window: Option<Window>,
     sent: Vec<Point>,
+    operations: Vec<String>,
     invalid_after: Option<usize>,
     uncertain: bool,
     busy_samples: std::cell::Cell<usize>,
@@ -30,7 +31,7 @@ impl DesktopDriver for Recorder {
     }
 
     fn locate(&mut self, label: &str) -> Result<Frame> {
-        ensure!(label == "武器", "unexpected label");
+        ensure!(label == "武器" || label.is_empty(), "unexpected label");
         self.locations += 1;
         let mut frame = test_frame();
         if self.moved {
@@ -46,11 +47,23 @@ impl DesktopDriver for Recorder {
     }
 
     fn check_target(&mut self) -> Result<()> {
-        ensure!(self.invalid_after != Some(self.sent.len()), "target lost");
+        ensure!(
+            self.invalid_after != Some(self.operations.len()),
+            "target lost"
+        );
         Ok(())
     }
 
+    fn press_key(&mut self, key: &str) -> Result<()> {
+        self.operations.push(format!("press:{key}"));
+        Ok(())
+    }
+    fn type_text(&mut self, text: &str) -> Result<()> {
+        self.operations.push(format!("text:{text}"));
+        Ok(())
+    }
     fn click(&mut self, p: Point) -> Result<()> {
+        self.operations.push("click".into());
         self.sent.push(p);
         ensure!(!self.uncertain, "unconfirmed");
         Ok(())
@@ -71,18 +84,29 @@ fn two_points() -> Arc<Preview> {
         window: None,
         label: "武器".into(),
         frame: test_frame(),
-        points: vec![Point { x: 0., y: 0. }, Point { x: 10., y: 10. }],
+        actions: vec![
+            Action::Click(Point { x: 0., y: 0. }),
+            Action::Click(Point { x: 10., y: 10. }),
+        ],
     })
 }
 
 #[test]
 fn validates_entire_plan_before_dispatch() {
     let p = Point { x: 1., y: 2. };
-    assert!(validate(&[p], 10, 10).is_ok());
-    assert!(validate(&[], 10, 10).is_err());
-    assert!(validate(&[p; 257], 10, 10).is_err());
+    assert!(validate(&[Action::Click(p)], 10, 10, "武器").is_ok());
+    assert!(validate(&[], 10, 10, "武器").is_err());
+    assert!(validate(&vec![Action::Click(p); 257], 10, 10, "武器").is_err());
     for x in [f64::NAN, f64::INFINITY, -0.01, 10., 1.5] {
-        assert!(validate(&[p, Point { x, y: p.y }], 10, 10).is_err());
+        assert!(
+            validate(
+                &[Action::Click(p), Action::Click(Point { x, y: p.y })],
+                10,
+                10,
+                "武器"
+            )
+            .is_err()
+        );
     }
 }
 
@@ -117,7 +141,7 @@ fn stop_blocks_remaining_clicks() {
     let job = sample_job();
     let mut driver = Recorder::default();
     let result = job.dispatch(two_points(), &mut driver, &mut |e| {
-        if matches!(e, Progress::Clicked(1)) {
+        if matches!(e, Progress::Sent(1)) {
             job.cancel.request();
         }
     });
@@ -140,7 +164,7 @@ fn lost_window_or_uncertain_delivery_ends_the_run_without_retry() {
         };
         let mut confirmed = 0;
         let result = sample_job().dispatch(two_points(), &mut driver, &mut |event| {
-            if let Progress::Clicked(n) = event {
+            if let Progress::Sent(n) = event {
                 confirmed = n;
             }
         });
@@ -184,7 +208,7 @@ fn rust_wasm_roundtrip_cache_diagnostics_and_fuel() -> Result<()> {
     })?;
     assert!(driver.sent.is_empty());
     assert_eq!(prior.as_ref().unwrap().window.as_ref(), Some(&target));
-    assert_eq!(prior.as_ref().unwrap().points.len(), 18);
+    assert_eq!(prior.as_ref().unwrap().actions.len(), 18);
     let artifact = compiler::build(cache, compiler::EXAMPLE, &job.cancel)?;
     assert!(artifact.cached);
     let rule = runtime
@@ -269,7 +293,7 @@ fn input_pauses_the_next_point_and_rechecks_the_anchor_before_resuming() {
                 Progress::Plan(_) => "plan",
                 Progress::Dispatching => "start",
                 Progress::Status(_) => "status",
-                Progress::Clicked(_) => "click",
+                Progress::Sent(_) => "click",
             });
         });
         assert_eq!(driver.locations, 1);
@@ -342,16 +366,133 @@ fn service_rechecks_received_plan_before_clicking() {
             .is_err()
     );
     driver.moved = false;
-    plan.points[1].x = 9999.;
+    plan.actions[1] = Action::Click(Point { x: 9999., y: 10. });
     assert!(
         cancel
             .execute_live(&plan, &mut driver, &mut |_| {})
             .is_err()
     );
     assert!(driver.sent.is_empty());
-    plan.points[1].x = 10.;
+    plan.actions[1] = Action::Click(Point { x: 10., y: 10. });
     cancel
         .execute_live(&plan, &mut driver, &mut |_| {})
         .unwrap();
     assert_eq!(driver.sent.len(), 2);
+}
+
+#[test]
+fn keyboard_wasm_and_mixed_plans_preserve_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let rt = Runtime::new()?;
+    let mut job = sample_job();
+    let mut driver = Recorder {
+        window: Some(Window {
+            pid: 1,
+            id: 2,
+            app: "Test".into(),
+            title: "Form".into(),
+            bundle_id: None,
+            bounds: [0., 0., 800., 600.],
+        }),
+        ..Default::default()
+    };
+    job.source = Source::Rust(include_str!("../../script/keyboard.rs").into());
+    job.mode = Mode::Preview;
+    let mut prior = None;
+    job.run(&rt, dir.path(), &mut driver, |event| {
+        if let Progress::Plan(p) = event {
+            prior = Some(p)
+        }
+    })?;
+    assert!(driver.operations.is_empty());
+    assert!(prior.as_ref().unwrap().label.is_empty());
+    job.mode = Mode::Execute;
+    job.prior = prior;
+    job.run(&rt, dir.path(), &mut driver, |_| {})?;
+    assert_eq!(
+        driver.operations,
+        ["text:Rust", "press:shift+left", "press:right", "text: 測試"]
+    );
+    driver.operations.clear();
+    let script = r#"
+        use super::{Point, Action};
+        pub fn anchor_text() -> String { "武器".into() }
+        pub fn plan(p:Point,_:u32,_:u32) -> Result<Vec<Action>,String> {
+            Ok(vec![Action::Click(p),Action::press_key("cmd+a"),Action::type_text("文字")])
+        }
+    "#;
+    job.source = Source::Rust(script.into());
+    assert!(job.run(&rt, dir.path(), &mut driver, |_| {}).is_err());
+    assert!(driver.operations.is_empty());
+    job.prior = None;
+    job.run(&rt, dir.path(), &mut driver, |_| {})?;
+    assert_eq!(driver.operations, ["click", "press:cmd+a", "text:文字"]);
+    Ok(())
+}
+
+#[test]
+fn cancellation_or_target_loss_after_text_blocks_the_next_shortcut() {
+    let mut plan = (*two_points()).clone();
+    plan.actions = vec![
+        Action::TypeText("hello".into()),
+        Action::PressKey("enter".into()),
+    ];
+    plan.label.clear();
+    for lose_target in [false, true] {
+        let mut driver = Recorder {
+            invalid_after: lose_target.then_some(1),
+            ..Default::default()
+        };
+        let cancel = Cancel::default();
+        let result = cancel.dispatch_actions(&plan, &mut driver, &mut |progress| {
+            if !lose_target && matches!(progress, Progress::Sent(1)) {
+                cancel.request();
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(driver.operations, ["text:hello"]);
+    }
+}
+
+#[test]
+fn malformed_late_key_and_changed_text_prevent_dispatch() {
+    let mut plan = (*two_points()).clone();
+    let mut driver = Recorder::default();
+    plan.window = Some(Window {
+        pid: 1,
+        id: 2,
+        app: "Test".into(),
+        title: "Field".into(),
+        bundle_id: None,
+        bounds: [0., 0., 800., 600.],
+    });
+    driver.window = plan.window.clone();
+    plan.actions.push(Action::PressKey("unknown+a".into()));
+    assert!(
+        Cancel::default()
+            .execute_live(&plan, &mut driver, &mut |_| {})
+            .is_err()
+    );
+    assert!(driver.operations.is_empty());
+    plan.actions = vec![Action::TypeText("ab".into())];
+    let mut job = sample_job();
+    job.prior = Some(Arc::new(plan.clone()));
+    plan.actions = vec![Action::TypeText("cd".into())];
+    assert!(
+        job.dispatch(Arc::new(plan), &mut driver, &mut |_| {})
+            .is_err()
+    );
+    assert!(driver.operations.is_empty());
+}
+
+#[test]
+fn socket_accepts_old_click_clients_and_new_ordered_actions() {
+    let mut json = serde_json::to_value(two_points().as_ref()).unwrap();
+    json.as_object_mut().unwrap().remove("actions");
+    json["points"] = serde_json::json!([{"x":1.0,"y":2.0}]);
+    let mut plan: Preview = serde_json::from_value(json).unwrap();
+    assert_eq!(plan.actions[0].point().unwrap().x, 1.);
+    plan.actions.push(Action::PressKey("tab".into()));
+    let decoded: Preview = serde_json::from_slice(&serde_json::to_vec(&plan).unwrap()).unwrap();
+    assert!(decoded.matches(&plan));
 }

@@ -67,7 +67,7 @@ pub(super) fn check_delivery(
 ) -> Result<()> {
     ensure!(
         route != ActionRoute::GlobalInput && delivery == Some(ActionDeliveryMode::Background),
-        "無法確認背景派送，已停止後續點擊"
+        "無法確認背景派送，已停止後續操作"
     );
     Ok(())
 }

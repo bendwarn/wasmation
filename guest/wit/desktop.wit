@@ -16,9 +16,13 @@ world click-script {
 
 // Optional for components compiled before target selection was introduced.
 world target-spec {
+    /// 視窗篩選條件。自動選窗需要恰好一個符合的視窗。
     record window-selector {
+        /// macOS 應用程式識別碼，精確比對。
         bundle-id: option<string>,
+        /// 應用程式完整名稱，精確比對。
         app: option<string>,
+        /// 目前視窗標題必須包含的字串。
         title-contains: option<string>,
     }
 
@@ -27,5 +31,34 @@ world target-spec {
 
 world targeted-script {
     include click-script;
+    include target-spec;
+}
+
+// Keep click-script intact for existing compiled components.
+world input-script {
+    /// 視窗截圖中的像素位置。左上角為原點，不需乘上 Retina 比例。
+    record point {
+        /// 從左往右的水平距離。
+        x: f64,
+        /// 從上往下的垂直距離。
+        y: f64,
+    }
+
+    /// 一個依序送往綁定視窗的操作。預覽時只列出步驟。
+    variant action {
+        /// 點擊截圖中的指定像素，需要提供 anchor_text()。
+        click(point),
+        /// 一個按鍵或快捷鍵，例如 tab 或 cmd+shift+z。
+        press-key(string),
+        /// 將 UTF-8 文字送往目標視窗目前取得焦點的輸入欄位。
+        type-text(string),
+    }
+
+    export anchor-text: func() -> option<string>;
+    export actions: func(anchor: point, width: u32, height: u32) -> result<list<action>, string>;
+}
+
+world targeted-input-script {
+    include input-script;
     include target-spec;
 }

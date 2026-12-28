@@ -2,7 +2,7 @@
 use crate::permissions::{Access, Permission as Pane, Usage};
 use crate::{
     cache_dir, compiler,
-    planner::{Point, Runtime},
+    planner::{Action as ScriptAction, Point, Runtime},
     run::{Cancel, DesktopDriver, Frame, Job, Mode, Progress, Source},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -21,7 +21,7 @@ use std::{
 #[command(
     name = "rustomation",
     version,
-    about = "編譯 Rust 自動化腳本，預覽或點擊指定的 macOS 視窗"
+    about = "編譯 Rust 自動化腳本，預覽或操作指定的 macOS 視窗"
 )]
 struct Cli {
     /// 以 JSON 輸出結果，進度與錯誤寫入 stderr
@@ -48,7 +48,7 @@ enum Action {
     Windows(WindowArgs),
     /// 檢查 macOS 權限，提供腳本時估算實際視窗所需權限
     Permissions {
-        /// Rust 腳本或 click-script WASM，僅分析、不操作視窗
+        /// Rust 腳本或 WASM 操作元件，僅分析、不操作視窗
         #[arg(conflicts_with_all = ["open", "request"])]
         script: Option<PathBuf>,
         /// 僅預覽實際視窗
@@ -66,7 +66,7 @@ enum Action {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// 預覽指定視窗或本機圖片的點位，不送出點擊
+    /// 預覽視窗或本機圖片的滑鼠與鍵盤步驟，不送出輸入
     Preview {
         /// .rs 或 .wasm，省略時使用內建的 18 格腳本
         script: Option<PathBuf>,
@@ -75,7 +75,7 @@ enum Action {
         #[arg(long, value_name = "ID")]
         window: Option<u64>,
     },
-    /// 在背景點擊腳本 target() 唯一相符的視窗或指定的 --window
+    /// 在背景操作腳本 target() 唯一相符的視窗或指定的 --window
     Run(RunArgs),
     #[cfg(feature = "desktop")]
     /// 開啟 Dioxus 桌面介面
@@ -98,7 +98,7 @@ struct WindowArgs {
 struct RunArgs {
     /// .rs 或 .wasm，省略時使用內建的 18 格腳本
     script: Option<PathBuf>,
-    /// 依照 windows 列出的 ID 對該視窗實際點擊
+    /// 依照 windows 列出的 ID 對該視窗實際操作
     #[arg(long, value_name = "ID")]
     window: Option<u64>,
 }
@@ -311,7 +311,7 @@ fn permissions(
             Mode::Execute
         });
         let missing = required.missing(crate::client::access(false)?);
-        let complete = usage.anchor && usage.plan;
+        let complete = usage.plan;
         if json {
             let keys = |set: Access| set.items().map(Pane::key).collect::<Vec<_>>();
             println!(
@@ -321,7 +321,7 @@ fn permissions(
             );
         } else {
             if !complete {
-                println!("未完整辨識 anchor_text() 和 plan()，以下僅列出可推斷的需求。");
+                println!("尚未辨識 plan()，以下僅列出可推斷的需求。");
             }
             println!(
                 "{}",
@@ -459,36 +459,53 @@ fn execute(
         Progress::Status(s) => eprintln!("{s}"),
         Progress::Plan(p) => plan = Some(p),
         Progress::Dispatching => eprintln!("背景執行中，按 Ctrl+C 可停止"),
-        Progress::Clicked(n) => {
+        Progress::Sent(n) => {
             completed = n;
             if !json {
-                eprintln!("已確認 {n} 個點");
+                eprintln!("已派送 {n} 步");
             }
         }
     })?;
     let p = plan.context("腳本未回傳計畫")?;
     let f = &p.frame;
 
+    let clicks = p
+        .actions
+        .iter()
+        .take(completed)
+        .filter_map(ScriptAction::point)
+        .count();
     if json {
-        let points: Vec<_> = p.points.iter().map(|p| json!({"x":p.x,"y":p.y})).collect();
+        let points: Vec<_> = p.actions.iter().filter_map(ScriptAction::point).collect();
+        let actions: Vec<_> = p
+            .actions
+            .iter()
+            .map(|action| match action {
+                ScriptAction::Click(pt) => json!({"kind":"click","x":pt.x,"y":pt.y}),
+                ScriptAction::PressKey(key) => json!({"kind":"press_key","key":key}),
+                ScriptAction::TypeText(text) => {
+                    json!({"kind":"type_text","characters":text.chars().count()})
+                }
+            })
+            .collect();
         println!(
             "{}",
             json!({"window":window,"mode":if mode==Mode::Preview {"preview"} else {"run"},
-            "label":p.label,"width":f.width,"height":f.height,"anchor":{"x":f.anchor.x,"y":f.anchor.y},
-            "points":points,"completed":completed,"clicks":completed})
+            "label":p.label,"width":f.width,"height":f.height,
+            "anchor":(!p.label.is_empty()).then_some(f.anchor),
+            "actions":actions,"points":points,"completed":completed,"clicks":clicks})
         );
     } else {
-        println!(
-            "{}  {}×{}  {} 個點",
-            p.label,
-            f.width,
-            f.height,
-            p.points.len()
-        );
-        for (i, pt) in p.points.iter().enumerate() {
-            println!("{}  {:.1}, {:.1}", i + 1, pt.x, pt.y);
+        let label = if p.label.is_empty() {
+            "純鍵盤"
+        } else {
+            &p.label
+        };
+        println!("{label}  {}×{}  {} 步", f.width, f.height, p.actions.len());
+        for (i, action) in p.actions.iter().enumerate() {
+            println!("{}  {}", i + 1, action.description());
         }
-        println!("已確認點擊 {completed} 次");
+        println!("已派送 {completed} 步，包含 {clicks} 次點擊");
     }
     Ok(())
 }
@@ -500,7 +517,11 @@ impl DesktopDriver for Picture {
         let (width, height) = image::ImageReader::new(std::io::Cursor::new(&self.0))
             .with_guessed_format()?
             .into_dimensions()?;
-        let anchor = crate::vision::anchor(&self.0, label, width, height)?;
+        let anchor = if label.is_empty() {
+            Point { x: 0., y: 0. }
+        } else {
+            crate::vision::anchor(&self.0, label, width, height)?
+        };
         Ok(Frame {
             width,
             height,

@@ -255,26 +255,26 @@ impl Workspace {
             }
             Event::Update(Progress::Dispatching) => {
                 self.notify(
-                    "背景執行中，服務接手後關閉視窗仍會繼續。按「停止」可取消後續點擊。",
+                    "背景執行中，服務接手後關閉視窗仍會繼續。按「停止」可取消後續操作。",
                     false,
                 );
             }
-            Event::Update(Progress::Clicked(n)) => self.completed = n,
+            Event::Update(Progress::Sent(n)) => self.completed = n,
             Event::Finished(result) => {
                 let Some((mode, cancel)) = self.task.take() else {
                     return;
                 };
                 let n = self.completed;
-                let count = self.preview.as_ref().map_or(0, |p| p.points.len());
+                let count = self.preview.as_ref().map_or(0, |p| p.actions.len());
                 match result {
                     Err(_) if cancel.requested() => {
-                        self.notify(format!("已停止，已確認 {n} 個點。"), false)
+                        self.notify(format!("已停止，已派送 {n} 步。"), false)
                     }
                     Err(e) => self.operation_error(e),
                     Ok(()) if mode == Mode::Preview => {
-                        self.notify(format!("預覽完成，共 {count} 個點，未送出點擊。"), false)
+                        self.notify(format!("預覽完成，共 {count} 步，未送出操作。"), false)
                     }
-                    Ok(()) => self.notify(format!("執行完畢，已確認 {n} 個點。"), false),
+                    Ok(()) => self.notify(format!("執行完畢，已派送 {n} 步。"), false),
                 }
                 if self.edited_during_run {
                     self.invalidate();
@@ -357,7 +357,7 @@ impl Workspace {
         let (Mode::Execute, cancel) = self.task.as_ref()? else {
             return None;
         };
-        let count = self.preview.as_ref()?.points.len();
+        let count = self.preview.as_ref()?.actions.len();
         let minimize = matches!(event, Event::Update(Progress::Dispatching))
             && self.minimize_on_run
             && focused
@@ -366,7 +366,7 @@ impl Workspace {
             Event::Update(Progress::Dispatching) if !cancel.requested() => {
                 Some(format!("0/{count}"))
             }
-            Event::Update(Progress::Clicked(n)) => Some(format!("{n}/{count}")),
+            Event::Update(Progress::Sent(n)) => Some(format!("{n}/{count}")),
             Event::Finished(_) if focused || cancel.requested() => None,
             Event::Finished(result) => Some(if result.is_ok() { "✓" } else { "!" }.into()),
             _ => return None,
@@ -465,7 +465,7 @@ fn App() -> Element {
         .collect::<Vec<_>>();
     matches.sort_by_key(|(score, _)| *score);
     let binary = matches!(ws.source, Source::Component(_));
-    let count = ws.preview.as_ref().map_or(0, |p| p.points.len());
+    let count = ws.preview.as_ref().map_or(0, |p| p.actions.len());
     let progress = (100 * ws.completed).checked_div(count).unwrap_or_default();
     let running = ws.task.is_some();
     let status = if ws.error {
@@ -509,7 +509,7 @@ fn App() -> Element {
                             onclick:move |_|state.write().stop(), "■　停止" }
                     } else {
                         button { class:"primary", disabled:busy || no_target || ws.review_required, onclick:move |_|start.call(Mode::Execute),
-                            title:"在背景對指定視窗送出真實點擊，不移動系統游標",
+                            title:"在背景對指定視窗送出實際操作，不移動系統游標",
                             "▶　背景執行"
                         }
                     }
@@ -553,11 +553,11 @@ fn App() -> Element {
                     }
                     div { class:"meta",
                         if binary {"WASM 元件"} else {"Rust　→　wasm32-wasip2"}
-                        span { if ws.edited_during_run && running {"修改將於下次生效"} else {"click-script　0.1.0"} }
+                        span { if ws.edited_during_run && running {"修改將於下次生效"} else {"input-script　0.1.0"} }
                     }
                 }
                 section { class:"preview",
-                    div { class:"bar", strong {"點位預覽"}
+                    div { class:"bar", strong {"操作預覽"}
                         span { class:"badge live", "實際視窗" }
                     }
                     div { class:"stage",
@@ -568,13 +568,13 @@ fn App() -> Element {
                             if let Some(w) = &p.window {
                                 div { class:"target-label", "{w.app} · {w.title} (#{w.id})" }
                             }
-                            div { class:"facts", strong {"定位「{p.label}」"}
+                            div { class:"facts", strong { if p.label.is_empty() {"純鍵盤 · 請確認輸入焦點"} else {"定位「{p.label}」"} }
                                 span {"{p.frame.width} × {p.frame.height} px"}
                             }
                             div { class:"steps",
-                                for (i,pt) in p.points.iter().enumerate(){
+                                for (i,action) in p.actions.iter().enumerate(){
                                     span { class:if i<ws.completed {"done"} else {""},
-                                        b {"{i+1}"} {format!("{:.0}, {:.0}",pt.x,pt.y)}
+                                        b {"{i+1}"} {action.description()}
                                     }
                                 }
                             }
@@ -662,9 +662,9 @@ fn permission_panel(mut state: Signal<Workspace>, busy: bool, recheck: Callback<
         (Some(Access::WINDOWS), _) => "讀取視窗標題或預覽畫面只需螢幕錄製",
         (Some(_), _) => "讀取畫面並操作指定視窗",
         (_, None) => "Rust 語法尚未完整，完成後會自動更新",
-        (_, Some(u)) if !u.anchor || !u.plan => "尚未辨識完整的 anchor_text() 和 plan()",
-        _ if matches!(ws.source, Source::Component(_)) => "依 click-script 介面估算，載入時驗證",
-        _ => "預覽需擷取畫面，背景點擊另需輔助使用",
+        (_, Some(u)) if !u.plan => "尚未辨識 plan()",
+        _ if matches!(ws.source, Source::Component(_)) => "依 WASM 介面估算，載入時驗證",
+        _ => "預覽需擷取畫面，鍵盤與點擊另需輔助使用",
     };
     rsx! {
         div { class:"permission-panel", role:"group", "aria-label":"腳本權限",
@@ -715,7 +715,7 @@ fn board(preview: Option<&Preview>, completed: usize) -> Element {
                 path { d:"M4 16H44 M10 11.5H11 M15 11.5H16 M20 11.5H21 M24 21V34 M17.5 27.5H30.5" }
             }
             strong {"等待視窗預覽"}
-            span {"按「預覽」擷取畫面並標示點位"}
+            span {"按「預覽」擷取畫面並檢查操作順序"}
         }};
     };
     let (w, h) = (plan.frame.width, plan.frame.height);
@@ -728,7 +728,7 @@ fn board(preview: Option<&Preview>, completed: usize) -> Element {
             if let Some(url) = plan.frame.image.as_ref() {
                 img { src:"{url}", alt:"操作前的視窗快照" }
             }
-            for (i,pt) in plan.points.iter().enumerate() {
+            for (i,pt) in plan.actions.iter().enumerate().filter_map(|(i,a)|a.point().map(|p|(i,p))) {
                 div { class:if i<completed {"mark done"} else {"mark"},
                     title:format!("{} · {:.1}, {:.1}",i+1,pt.x,pt.y), style:position(pt.x,pt.y,w,h), "{i+1}" }
             }
@@ -750,7 +750,7 @@ mod tests {
                 anchor: Point { x: 300., y: 200. },
                 image: None,
             },
-            points: vec![Point { x: 240., y: 445. }],
+            actions: vec![crate::planner::Action::Click(Point { x: 240., y: 445. })],
             label: "武器".into(),
         })))
     }

@@ -1,12 +1,12 @@
 # Rustomation
 
-用 Rust 寫點擊規則，在 Dioxus Desktop 裡編輯、預覽和執行。宿主把單一 `.rs` 編譯成 WASM 元件，用 Wasmtime 算出點位，透過本機 Unix socket 交給 **Rustomation Service**，由服務內的 Cua Driver 操作指定視窗。CLI 和 Dioxus 共用服務的 macOS 授權。第一版在 Apple Silicon Mac 上開發。
+用 Rust 編排點擊、按鍵、快捷鍵和文字輸入，在 Dioxus Desktop 裡編輯、預覽和執行。宿主把單一 `.rs` 編譯成 WASM 元件，用 Wasmtime 算出操作順序，透過本機 Unix socket 交給 **Rustomation Service**，由服務內的 Cua Driver 操作指定視窗。CLI 和 Dioxus 共用服務的 macOS 授權。第一版在 Apple Silicon Mac 上開發。
 
 **「背景執行」和 `rustomation run` 都會操作真實視窗。** 內建腳本會尋找標題包含「神姬計劃X」的 Brave 視窗。第一次使用請先看[桌面版授權及點位核對](#使用-dioxus-桌面版)。只想檢查點位時，用「預覽」或 `rustomation preview`。
 
 ## 安裝 CLI
 
-在專案根目錄執行以下命令。若使用原始碼壓縮檔，請先解壓縮並進入含有 `Cargo.toml` 的目錄。需要 Rust 工具鏈和 Xcode Command Line Tools。首次建置要下載套件與固定版本的 Cua Driver。
+在專案根目錄執行以下命令。需要 Rust 工具鏈和 Xcode Command Line Tools。首次建置要下載套件與固定版本的 Cua Driver。
 
 ```sh
 rustup target add wasm32-wasip2
@@ -27,7 +27,7 @@ rustomation permissions
 | --- | --- |
 | `rustomation service start` | 啟動服務，若已執行則取得狀態 |
 | `rustomation service status --json` | 查詢本次服務啟動後目前或最後一項工作的進度，不啟動服務 |
-| `rustomation service stop` | 取消目前的點擊工作，保留服務。已派送的輸入無法撤回 |
+| `rustomation service stop` | 取消目前的工作，保留服務。已派送的輸入無法撤回 |
 | `rustomation service shutdown` | 結束閒置服務。若有工作正在執行，先停止工作 |
 
 **用戶端信任範圍**　服務用 macOS 提供的 UID 和程序 ID 取得對端執行檔路徑，僅接受同一位使用者且路徑列在 `~/.rustomation/clients` 的用戶端。每行一個完整路徑，移除對應行可拒絕後續連線。重新安裝至相同路徑會繼承信任。這種做法適用於自己管理的開發機，無法防止同帳戶程式替換執行檔或改寫清單。只加入自有、受信任的獨立執行檔，不要加入通用直譯器。其他語言也可直接呼叫 CLI 加 `--json`，或實作[服務協定](WASM_DESKTOP_AUTOMATION.md#本機服務協定)。
@@ -43,6 +43,36 @@ rustomation preview script/click_beast_grid.rs --image /path/to/weapon.png
 第二行會擷取腳本指定的視窗，需要螢幕錄製權限。第三行只讀取指定的本機截圖，不查詢視窗，也不會送出點擊。
 
 `build` 驗證 WIT 後才會寫入輸出檔，預設與原始碼同名並改用 `.wasm` 副檔名。`preview` 和 `run` 都可以直接提供 `.rs` 或 `.wasm`，省略時使用內建的 18 格腳本。加上 `--json` 會將結果寫入標準輸出，進度與錯誤寫到標準錯誤。失敗會回傳非零結束碼。
+
+### Rust 腳本 API 與鍵盤範例
+
+在專案根目錄產生並開啟 **rustdoc**。文件首頁提供 `target()`、`anchor_text()` 和 `plan()` 的用法，並可搜尋 `Action`、`Point` 和 `WindowSelector`。
+
+```sh
+cargo doc --manifest-path guest/Cargo.toml --locked --no-deps --open
+```
+
+[鍵盤範例](script/keyboard.rs) 會輸入 `Rust`，用 Shift + ← 選取最後一個字母，再按 → 取消選取，最後輸入 ` 測試`。請先在測試視窗聚焦空白文字欄位，查出視窗 ID 後替換下方的 `1234`。
+
+```sh
+rustomation windows
+rustomation preview script/keyboard.rs --window 1234 --json
+# 確認視窗與文字欄位後再執行，這一步會實際輸入文字
+rustomation run script/keyboard.rs --window 1234
+```
+
+| Rust 操作 | 說明 |
+| --- | --- |
+| `Action::press_key("tab")` | 按下並放開單鍵，例如 `enter`、`left`、`f1`。 |
+| `Action::press_key("cmd+shift+z")` | 快捷鍵含一個主鍵，可搭配 `cmd`、`ctrl`、`alt` 和 `shift`。 |
+| `Action::type_text("中文 + Rust")` | 送出 Unicode 文字，整批上限 16 KiB。換行、Tab 等控制字元要分開用按鍵送出。 |
+| `Action::Click(point)` | 點擊指定像素。計畫中含點擊時須提供 `anchor_text()`。 |
+
+使用 `use super::{Action, Point};` 並讓 `plan(...)` 回傳 `Result<Vec<Action>, String>` 即能混用以上操作。每批 1 至 256 步，會先檢查完整計畫再派送。既有純點擊腳本仍能回傳 `Result<Vec<Point>, String>`，舊版 WASM 也可直接載入。已安裝舊服務時，請先依[服務更新步驟](#更新與授權排查)更新一次。
+
+**鍵盤送到目標視窗當下有焦點的欄位。** 純鍵盤腳本可以省略 `anchor_text()`，仍會核對視窗及截圖大小。服務回報「已派送」時，App 仍可能忽略按鍵或改變焦點。例如背景視窗沒有提供「全選」選單時，`cmd+a` 可能沒有選取文字，後續輸入就會追加到原有內容。
+
+預覽與 CLI 結果只列出輸入字數，`--json` 的 `actions` 保留順序，`completed` 統計已派送步數，`clicks` 只計點擊。原始碼與編譯快取可能保留文字，請勿寫入密碼。
 
 ### 查詢應用程式和視窗
 
@@ -85,8 +115,8 @@ rustomation preview my_script.rs
 |---|---|---|
 | 編譯、用現有圖片預覽、查詢 App | 無需擷取或操作桌面 | 無 |
 | 列出視窗、依 `target()` 選窗 | 讀取視窗標題 | 螢幕錄製 |
-| 預覽實際視窗 | 擷取畫面並尋找 `anchor_text()` | 螢幕錄製 |
-| 在實際視窗執行 | 定位後依 `plan()` 送出點擊 | 螢幕錄製、輔助使用 |
+| 預覽實際視窗 | 擷取畫面，有 `anchor_text()` 時才定位 | 螢幕錄製 |
+| 在實際視窗執行 | 依 `plan()` 送出點擊、按鍵或文字 | 螢幕錄製、輔助使用 |
 
 ```sh
 rustomation permissions script/click_beast_grid.rs
@@ -157,17 +187,17 @@ rustomation permissions --json
 3. 第一次只想測試左上角那一格，可先在編輯器把 `ROWS` 和 `COLUMNS` 都改成 `1`，按「更新預覽」確認只有一個點。按「範例」或重新啟動 App 會載入原始 18 格腳本。若需要重啟，請先用「另存」保留修改，重啟後再開啟單格檔。
 4. **「背景執行」會直接操作目前目標。** 未曾預覽也能執行。預覽後若修改腳本或切換目標，請先更新預覽。執行時會重新定位，若視窗身分改變或點位變動超過 1 像素就停止並顯示新計畫。中途可按「停止」。範例不會按遊戲的「確定」。
 
-「開啟」可載入[格子點擊腳本](script/click_beast_grid.rs)，或符合 [click-script WIT](guest/wit/desktop.wit) 的 `.wasm` 元件。Rust 腳本需要 `anchor_text()` 和 `plan(...)`，一般只提供 `main()` 的程式無法直接使用。用「另存」保留修改。載入現成元件可以略過 Cargo。
+「開啟」可載入[格子點擊腳本](script/click_beast_grid.rs)、[鍵盤腳本](script/keyboard.rs) 或符合 [WIT](guest/wit/desktop.wit) 的 `.wasm` 元件。Rust 腳本需要 `plan(...)`，一般只提供 `main()` 的程式無法直接使用。用「另存」保留修改。載入現成元件可以略過 Cargo。
 
 ### 一邊工作一邊執行
 
 1. 把遊戲放在獨立的 Brave 視窗，讓遊戲分頁保持選取。可以用其他 App 蓋住遊戲，請保持遊戲視窗在目前的 macOS 桌面上，避免縮小、移動、切分頁或變更縮放。
 2. 核對預覽後按「背景執行」。預設勾選「執行時縮小」，通過檢查且 Rustomation 還在前景時，編輯器會縮到 Dock。取消勾選可留在原處看進度。兩種情況都使用相同的背景點擊。
-3. Dock 圖示會顯示進度，例如 `3/18`。切回 Rustomation 可以按「停止」。在其他 App 工作時，完成顯示 ✓，失敗顯示 !，編輯器不會自動跳回前景。服務收到整批點位後，即使退出編輯器也會繼續。若還在編譯或預覽，退出會取消尚未提交的工作。可用 `rustomation service stop` 取消已提交的工作。
+3. Dock 圖示會顯示進度，例如 `3/18`。切回 Rustomation 可以按「停止」。在其他 App 工作時，完成顯示 ✓，失敗顯示 !，編輯器不會自動跳回前景。服務收到整批操作後，即使退出編輯器也會繼續。若還在編譯或預覽，退出會取消尚未提交的工作。可用 `rustomation service stop` 取消已提交的工作。
 
-宿主只請求 Cua 將點擊送到指定視窗，不會改用全域點擊或移動系統游標。Cua 處理 Chromium 視窗時仍可能短暫切換鍵盤焦點。因此宿主會在按住修飾鍵、按住滑鼠、打字或捲動時等候。操作停下約 350 毫秒後，重新核對視窗和定位點才繼續。單純移動游標不會暫停。這些檢查只取得按鍵活動時間、修飾鍵與滑鼠按鈕狀態，不讀取輸入文字。
+宿主只請求 Cua 將操作送到指定視窗，不會改用全域輸入或移動系統游標。Cua 處理 Chromium 視窗時仍可能短暫切換鍵盤焦點。因此宿主會在按住修飾鍵、按住滑鼠、打字或捲動時等候。操作停下約 350 毫秒後，重新核對視窗和定位點才繼續。單純移動游標不會暫停。這些檢查只取得按鍵活動時間、修飾鍵與滑鼠按鈕狀態，不讀取輸入文字。
 
-手動切回目標 App 可以繼續執行。服務會保留背景派送方式。視窗失效、重新定位發現偏移或派送方式不明時，服務會停止後續點擊，不會自動重試。已送出的事件無法撤回。Cua 未能直接確認點擊結果時，用點位附近的影像變化輔助判斷，動畫可能造成誤判。
+手動切回目標 App 可以繼續執行。服務會保留背景派送方式。視窗失效、重新定位發現偏移或派送方式不明時，服務會停止後續操作，不會自動重試。已送出的事件無法撤回。Cua 未能直接確認點擊結果時，用點位附近的影像變化輔助判斷，動畫可能造成誤判。
 
 CLI 的 `run` 也會避開手動輸入。若要讓終端機立即回到提示字元，可在 shell 用 `&` 執行，並將輸出寫到檔案。以下命令會**實際點擊**已核對的腳本目標。
 
@@ -187,6 +217,7 @@ rustomation run my_script.rs --json >run.json 2>run.log &
 
 ```sh
 cargo test --locked
+cargo test --manifest-path guest/Cargo.toml --locked --doc
 cargo test --locked --no-default-features
 cargo clippy --locked --all-targets -- -D warnings
 cargo clippy --locked --no-default-features --all-targets -- -D warnings
