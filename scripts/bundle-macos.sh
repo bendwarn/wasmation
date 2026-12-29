@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 app="$PWD/dist/service/Rustomation.app"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 ./scripts/install-service.sh
-cargo build --locked --bin rustomation
+cargo build --locked -p rustomation --bin rustomation
 mkdir -p "$app/Contents/MacOS"
 install -m 755 "$CARGO_TARGET_DIR/debug/rustomation" "$app/Contents/MacOS/Rustomation"
 cat > "$app/Contents/Info.plist" <<'PLIST'

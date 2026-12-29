@@ -3,5 +3,3 @@ target/
 /dist/
 *.app/
 *.log
-# Local captures may contain private desktop content.
-/img/
