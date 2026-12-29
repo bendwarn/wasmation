@@ -6,9 +6,7 @@ use crate::{
     run::{Cancel, DesktopDriver, Frame, Job, Mode, Progress, Source},
 };
 use anyhow::{Context, Result, bail, ensure};
-#[cfg(not(feature = "desktop"))]
-use clap::CommandFactory;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde_json::json;
 use std::{
     ffi::OsString,
@@ -56,7 +54,7 @@ enum Action {
         preview: bool,
         #[arg(long, value_enum, conflicts_with = "request")]
         open: Option<Pane>,
-        /// 開啟 CuaDriver.app 官方授權引導
+        /// 執行 Cua Driver 官方授權引導並等待完成
         #[arg(long)]
         request: bool,
     },
@@ -87,9 +85,6 @@ enum Action {
     },
     /// 在背景操作腳本 target() 唯一相符的視窗或指定的 --window
     Run(RunArgs),
-    #[cfg(feature = "desktop")]
-    /// 開啟 Dioxus 桌面介面
-    Gui,
 }
 
 #[derive(Args)]
@@ -121,7 +116,7 @@ enum Pane {
 }
 
 fn parse(mut args: Vec<OsString>) -> std::result::Result<Cli, clap::Error> {
-    // Compatibility with the first desktop build's flag-only diagnostics.
+    // Compatibility with the original flag-only preview.
     if args.get(1).is_some_and(|arg| arg == "--preview") {
         args[1] = "preview".into();
         if args.len() > 2 && args[2] != "--json" {
@@ -136,12 +131,6 @@ pub fn run() -> Result<()> {
     let json = cli.json;
     match cli.command {
         None if json => bail!("請指定子命令，例如 rustomation preview --json"),
-        #[cfg(feature = "desktop")]
-        Some(Action::Gui) | None => {
-            crate::ui::launch();
-            Ok(())
-        }
-        #[cfg(not(feature = "desktop"))]
         None => {
             Cli::command().print_help()?;
             Ok(())
@@ -347,7 +336,7 @@ fn permissions(
         } else {
             Mode::Execute
         });
-        let missing = required.missing(crate::client::access(false)?);
+        let missing = required.missing(crate::client::access()?);
         let complete = usage.plan;
         if json {
             let keys = |set: Access| set.items().map(Pane::key).collect::<Vec<_>>();
@@ -388,13 +377,18 @@ fn permissions(
     if let Some(pane) = open {
         pane.open()?;
     }
-    let status = if request {
-        let status = crate::client::access(true)?;
+    if request {
+        let mut guide = crate::permissions::grant_command()?;
+        if json {
+            guide.stdout(std::io::stderr());
+        }
+        let exit = guide.status().context("無法執行 Cua Driver 官方授權引導")?;
+        ensure!(exit.success(), "Cua Driver 官方授權引導未完成（{exit}）");
+    }
+    let status = crate::client::access()?;
+    if request {
         Access::live(Mode::Execute).check(status)?;
-        status
-    } else {
-        crate::client::access(false)?
-    };
+    }
     if json {
         println!(
             "{}",
@@ -458,7 +452,6 @@ fn execute(
         );
         #[cfg(target_os = "macos")]
         {
-            Access::live(mode).check(crate::client::access(false)?)?;
             let windows = crate::client::windows()?;
             let target = match window {
                 Some(id) => windows
@@ -481,7 +474,6 @@ fn execute(
             live = crate::client::Remote {
                 window: target,
                 mode,
-                gui: false,
             };
             &mut live
         }
@@ -609,6 +601,7 @@ mod tests {
     #[test]
     fn removed_execution_flags_cannot_fall_through_to_real_clicks() {
         for line in [
+            "gui",
             "demo",
             "--demo",
             "run --demo",

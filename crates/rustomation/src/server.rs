@@ -16,7 +16,7 @@ use std::{
     },
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, TryLockError,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -167,15 +167,18 @@ impl Service {
                 job.cancel.request();
                 return Ok(Reply::Done);
             }
-            Request::Permissions { request: false } => {
-                return Ok(Reply::Permissions(desktop::permissions(false)?));
-            }
             _ => {}
         }
-        let mut slot = self
-            .desktop
-            .try_lock()
-            .map_err(|_| anyhow::anyhow!("服務忙碌中，請稍後再試"))?;
+        let mut slot = match self.desktop.try_lock() {
+            Ok(slot) => slot,
+            Err(TryLockError::WouldBlock)
+                if matches!(req, Request::Permissions { request: false }) =>
+            {
+                // A permission check must not wait for an active desktop job.
+                return Ok(Reply::Permissions(desktop::permissions(false)?));
+            }
+            Err(_) => bail!("服務忙碌中，請稍後再試"),
+        };
         ensure!(!self.closing.load(Ordering::Acquire), "服務正在結束");
         if matches!(req, Request::Shutdown) {
             self.closing.store(true, Ordering::Release);
@@ -189,9 +192,12 @@ impl Service {
         }
         let desktop = slot.as_mut().unwrap();
         match req {
+            Request::Permissions { request: false } => {
+                Ok(Reply::Permissions(desktop.prepare_access()?))
+            }
             Request::Apps => Ok(Reply::Apps(desktop.apps()?)),
             Request::Windows => {
-                Access::WINDOWS.check(desktop.access()?)?;
+                Access::WINDOWS.check(desktop.prepare_access()?)?;
                 Ok(Reply::Windows(desktop.windows(None)?))
             }
             Request::Locate {
@@ -206,6 +212,7 @@ impl Service {
                 );
                 let cancel = Cancel::default();
                 let mut frame = with_cancel_listener(stream, &cancel, true, |_| {
+                    Access::live(mode).check(desktop.prepare_access()?)?;
                     desktop.bind(&window, mode).locate(&label, &cancel)
                 })?;
                 if !image {
@@ -215,8 +222,11 @@ impl Service {
             }
             Request::Run { plan, detach } => {
                 let window = plan.window.as_ref().context("缺少目標視窗")?;
-                Access::live(Mode::Execute).check(desktop.access()?)?;
+                Access::live(Mode::Execute).check(desktop.prepare_access()?)?;
                 let mut live = desktop.bind(window, Mode::Execute);
+                if !detach {
+                    live.hide_cli_cursor()?;
+                }
                 self.run(stream, &plan, detach, &mut live)?;
                 Ok(Reply::Done)
             }
@@ -285,8 +295,8 @@ fn with_cancel_listener<T>(
     work: impl FnOnce(&mut UnixStream) -> Result<T>,
 ) -> Result<T> {
     let mut control = stream.try_clone()?;
-    // The GUI can detach by closing the socket. Only an explicit cancel byte
-    // stops a detached run. CLI disconnects (including Ctrl+C) cancel it.
+    // Detached v1 clients can close the socket without stopping the run.
+    // For attached clients, both an explicit cancel byte and EOF cancel it.
     let stop = cancel.clone();
     let watcher = thread::spawn(move || {
         let mut byte = [0];
@@ -381,10 +391,10 @@ mod tests {
     }
 
     #[test]
-    fn closed_gui_keeps_the_whole_batch_alive() {
+    fn detached_job_survives_client_disconnect() {
         let service = Service::default();
-        let (mut server, gui) = UnixStream::pair().unwrap();
-        drop(gui);
+        let (mut server, client) = UnixStream::pair().unwrap();
+        drop(client);
         let mut grid = Grid::new();
         service
             .run(&mut server, &grid.plan.clone(), true, &mut grid)
@@ -396,8 +406,8 @@ mod tests {
     }
 
     #[test]
-    fn cli_disconnect_gui_stop_and_independent_stop_cancel_while_waiting() {
-        for scenario in ["cli", "gui", "stop"] {
+    fn disconnect_cancel_byte_and_independent_stop_cancel_while_waiting() {
+        for scenario in ["disconnect", "cancel-byte", "stop"] {
             let (mut server, mut client) = UnixStream::pair().unwrap();
             client
                 .set_read_timeout(Some(Duration::from_secs(3)))
@@ -410,7 +420,7 @@ mod tests {
                 let result = service_thread.run(
                     &mut server,
                     &grid.plan.clone(),
-                    scenario != "cli",
+                    scenario != "disconnect",
                     &mut grid,
                 );
                 (result, grid.clicked)
@@ -428,8 +438,8 @@ mod tests {
                 matches!(service.handle(&mut control,Request::Status).unwrap(),Reply::Status(s) if s.running && s.completed==1)
             );
             match scenario {
-                "cli" => drop(client),
-                "gui" => client.write_all(&[1]).unwrap(),
+                "disconnect" => drop(client),
+                "cancel-byte" => client.write_all(&[1]).unwrap(),
                 _ => {
                     service.handle(&mut control, Request::Stop).unwrap();
                 }

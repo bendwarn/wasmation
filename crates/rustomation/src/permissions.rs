@@ -1,8 +1,23 @@
-//! Editor estimates never grant access. The native driver checks the actual
+//! Script estimates never grant access. The native driver checks the actual
 //! operation independently, even for macros and precompiled components.
 use crate::run::{Mode, Source};
 use anyhow::{Context, Result, ensure};
-use std::fmt;
+use std::{fmt, path::Path, process::Command};
+
+pub fn driver_executable() -> Result<&'static Path> {
+    let path = Path::new("/Applications/CuaDriver.app/Contents/MacOS/cua-driver");
+    ensure!(
+        path.is_file(),
+        "找不到 /Applications/CuaDriver.app，請依 Cua 官方流程安裝 Cua Driver"
+    );
+    Ok(path)
+}
+
+pub fn grant_command() -> Result<Command> {
+    let mut command = Command::new(driver_executable()?);
+    command.args(["permissions", "grant"]);
+    Ok(command)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum Permission {

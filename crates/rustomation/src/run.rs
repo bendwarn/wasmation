@@ -5,48 +5,25 @@ use crate::{
     planner::{Action, Point, Runtime, Script},
 };
 use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{GenericImageView, ImageFormat, RgbaImage};
 use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, Ordering},
     },
 };
 
 #[derive(Clone, Default)]
 /// 一次執行共用的停止旗標。複製後仍指向同一旗標。
-pub struct Cancel(Arc<AtomicU8>);
+pub struct Cancel(Arc<AtomicBool>);
 impl Cancel {
-    const PENDING: u8 = 0;
-    const DETACHED: u8 = 1;
-    const CANCELLED: u8 = 2;
-
-    // Closing the editor cancels a pending build but does not cancel a job
-    // handed to the service. An explicit Stop always wins.
-    pub fn hand_off(&self) -> Result<()> {
-        self.0
-            .compare_exchange(
-                Self::PENDING,
-                Self::DETACHED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .map_err(|_| anyhow::anyhow!("工作已停止或已送出"))?;
-        Ok(())
-    }
-    pub fn client_closed(&self) {
-        let _ = self.0.compare_exchange(
-            Self::PENDING,
-            Self::CANCELLED,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
-    }
     pub fn request(&self) {
-        self.0.store(Self::CANCELLED, Ordering::Release);
+        self.0.store(true, Ordering::Release);
     }
     pub fn requested(&self) -> bool {
-        self.0.load(Ordering::Acquire) == Self::CANCELLED
+        self.0.load(Ordering::Acquire)
     }
     pub fn check(&self) -> Result<()> {
         ensure!(!self.requested(), "任務已停止");
@@ -64,14 +41,6 @@ pub struct Window {
     pub bundle_id: Option<String>,
     pub bounds: [f64; 4],
 }
-#[cfg(feature = "desktop")]
-#[derive(Clone, Debug, PartialEq)]
-/// 由腳本查詢唯一符合的視窗，或在編輯器中明確指定。
-pub enum Target {
-    Script,
-    Window(Window),
-}
-
 #[derive(Clone)]
 /// 任務啟動時固定的 Rust 原始碼或 WASM 元件內容。
 pub enum Source {
@@ -100,6 +69,66 @@ pub struct Frame {
 impl Frame {
     fn aligned(&self, other: &Self) -> bool {
         self.width == other.width && self.height == other.height && close(self.anchor, other.anchor)
+    }
+
+    fn check_after_wait(&self, fresh: &Self, reference: &Self, label: &str) -> Result<()> {
+        ensure!(
+            self.width == fresh.width && self.height == fresh.height,
+            "等待期間截圖尺寸已變更（{} × {} → {} × {} px），請重新預覽",
+            self.width,
+            self.height,
+            fresh.width,
+            fresh.height
+        );
+
+        let dx = fresh.anchor.x - self.anchor.x;
+        let dy = fresh.anchor.y - self.anchor.y;
+        // Only the resume check can corroborate a small locator discrepancy
+        // with pixels from the service's original, validated capture.
+        const MAX_JITTER: f64 = 4.0;
+        ensure!(
+            close(self.anchor, fresh.anchor)
+                || (dx.abs() <= MAX_JITTER
+                    && dy.abs() <= MAX_JITTER
+                    && reference.anchor_pixels_match(fresh)),
+            "等待期間無法確認定位「{label}」仍在原處（水平 {dx:+.1}、垂直 {dy:+.1} px），請重新預覽"
+        );
+        Ok(())
+    }
+
+    fn anchor_pixels_match(&self, fresh: &Self) -> bool {
+        // Compare at fixed screenshot coordinates. Searching nearby would
+        // accept a moving label. Include the pixels surrounding its center.
+        let x = self.anchor.x.round() as u32;
+        let y = self.anchor.y.round() as u32;
+        let left = x.saturating_sub(24);
+        let top = y.saturating_sub(16);
+        let right = x.saturating_add(24).min(self.width);
+        let bottom = y.saturating_add(16).min(self.height);
+        let crop = |frame: &Self| -> Option<RgbaImage> {
+            let data = frame
+                .image
+                .as_deref()?
+                .strip_prefix("data:image/png;base64,")?;
+            let png = STANDARD.decode(data).ok()?;
+            let image = image::load_from_memory_with_format(&png, ImageFormat::Png).ok()?;
+            if image.dimensions() != (frame.width, frame.height) || left >= right || top >= bottom {
+                return None;
+            }
+            Some(
+                image
+                    .crop_imm(left, top, right - left, bottom - top)
+                    .into_rgba8(),
+            )
+        };
+        let Some(before) = crop(self) else {
+            return false;
+        };
+        // A flat patch cannot corroborate the position of the label.
+        before
+            .pixels()
+            .any(|pixel| *pixel != *before.get_pixel(0, 0))
+            && crop(fresh).as_ref() == Some(&before)
     }
 }
 
@@ -157,7 +186,7 @@ pub trait DesktopDriver {
         cancel: &Cancel,
         report: &mut dyn FnMut(Progress),
     ) -> Result<()> {
-        cancel.dispatch_actions(plan, self, report)
+        cancel.dispatch_actions(plan, &plan.frame, self, report)
     }
 }
 
@@ -290,17 +319,18 @@ impl Cancel {
         )?;
         let fresh = driver.locate(&plan.label, self)?;
         ensure!(plan.frame.aligned(&fresh), "送出前定位已改變，請重新預覽");
-        self.dispatch_actions(plan, driver, report)
+        self.dispatch_actions(plan, &fresh, driver, report)
     }
 
     fn dispatch_actions(
         &self,
         plan: &Preview,
+        reference: &Frame,
         driver: &mut (impl DesktopDriver + ?Sized),
         report: &mut dyn FnMut(Progress),
     ) -> Result<()> {
         for (index, action) in plan.actions.iter().enumerate() {
-            self.await_input_gap(plan, driver, report)?;
+            self.await_input_gap(plan, reference, driver, report)?;
             driver
                 .dispatch_action(action, self)
                 .with_context(|| format!("第 {} 步未能確認，已停止，不會重試", index + 1))?;
@@ -314,37 +344,39 @@ impl Cancel {
     fn await_input_gap(
         &self,
         plan: &Preview,
+        reference: &Frame,
         driver: &mut (impl DesktopDriver + ?Sized),
         report: &mut dyn FnMut(Progress),
     ) -> Result<()> {
         let mut waiting = false;
         loop {
             self.check()?;
-            if driver.user_input_active() {
-                if !waiting {
-                    report(Progress::Status(
-                        "背景執行中，等候鍵盤與滑鼠操作暫停…".into(),
-                    ));
-                    waiting = true;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                continue;
-            }
-            if waiting {
-                let fresh = driver.locate(&plan.label, self)?;
-                ensure!(
-                    plan.frame.aligned(&fresh),
-                    "等待期間畫面定位已變更，請重新預覽"
-                );
-            }
-            driver.check_target()?;
-            self.check()?;
             if !driver.user_input_active() {
-                if waiting {
-                    report(Progress::Status("已重新核對視窗，繼續背景執行。".into()));
+                let checked = (|| {
+                    if waiting {
+                        let fresh = driver.locate(&plan.label, self)?;
+                        plan.frame
+                            .check_after_wait(&fresh, reference, &plan.label)?;
+                    }
+                    driver.check_target()
+                })();
+                self.check()?;
+                // Revalidate desktop reads that overlap a manual switch.
+                if !driver.user_input_active() {
+                    checked?;
+                    if waiting {
+                        report(Progress::Status("已重新核對視窗，繼續背景執行。".into()));
+                    }
+                    return self.check();
                 }
-                return self.check();
             }
+            if !waiting {
+                report(Progress::Status(
+                    "背景執行中，等候鍵盤與滑鼠操作暫停…".into(),
+                ));
+                waiting = true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
 }

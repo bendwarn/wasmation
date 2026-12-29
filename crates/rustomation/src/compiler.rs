@@ -66,13 +66,22 @@ impl Artifact {
 fn tool(name: &str, dir: &Path) -> Command {
     let mut command = Command::new(name);
     command.current_dir(dir).stdin(Stdio::null());
-    // A Finder-launched application may not inherit the interactive shell PATH.
+    // Processes launched outside an interactive shell can have a minimal PATH.
     let mut paths: Vec<_> =
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
     if let Some(home) = dirs::home_dir() {
         paths.push(home.join(".cargo/bin"));
     }
-    paths.push(PathBuf::from("/opt/homebrew/bin"));
+    // Homebrew's rustup can be installed without links in its main bin directory.
+    paths.extend(
+        [
+            "/opt/homebrew/bin",
+            "/opt/homebrew/opt/rustup/bin",
+            "/usr/local/bin",
+            "/usr/local/opt/rustup/bin",
+        ]
+        .map(PathBuf::from),
+    );
     if let Ok(path) = std::env::join_paths(paths) {
         command.env("PATH", path);
     }

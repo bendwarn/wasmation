@@ -4,10 +4,6 @@ use rustomation::{compiler, planner, run, selector};
 use rustomation::{permissions, vision};
 #[cfg(target_os = "macos")]
 mod client;
-#[cfg(feature = "desktop")]
-mod ui;
-#[cfg(feature = "desktop")]
-mod worker;
 
 use anyhow::{Context, Result};
 use std::path::PathBuf;

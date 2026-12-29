@@ -5,7 +5,7 @@ mod mcp;
 mod parallel_test;
 
 use crate::{
-    permissions::Access,
+    permissions::{self, Access},
     planner::{Action, Point},
     run::{Cancel, DesktopDriver, Frame, Mode, Window},
 };
@@ -20,6 +20,8 @@ use rustomation::input::Chord;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{process::Stdio, time::Duration};
+
+const CLI_SESSION: &str = "rustomation-cli";
 
 #[derive(Deserialize)]
 struct PermissionReport {
@@ -36,7 +38,9 @@ struct PermissionSource {
 
 fn reported_access(data: Value) -> Result<Access> {
     if data["daemon_running"] == false {
-        bail!("CuaDriver.app 尚未啟動，請執行 rustomation permissions --request");
+        bail!(
+            "尚未連上 Cua Driver 背景服務。請在終端機執行 `cua-driver permissions grant`，依畫面指示完成後重試。"
+        );
     }
     if data["status"] == "unknown" {
         bail!("CuaDriver.app 尚未回報權限，請完成 Cua 的授權引導後重新檢查");
@@ -52,10 +56,8 @@ fn reported_access(data: Value) -> Result<Access> {
 }
 
 pub fn permissions(request: bool) -> Result<Access> {
-    let executable = mcp::executable()?;
     if request {
-        let mut guide = std::process::Command::new(executable)
-            .args(["permissions", "grant"])
+        let mut guide = permissions::grant_command()?
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -66,6 +68,11 @@ pub fn permissions(request: bool) -> Result<Access> {
         });
     }
     // Status stays available while a job owns the desktop MCP connection.
+    reported_access(permission_status()?)
+}
+
+fn permission_status() -> Result<Value> {
+    let executable = permissions::driver_executable()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -81,8 +88,7 @@ pub fn permissions(request: bool) -> Result<Access> {
         .context("讀取 CuaDriver.app 權限逾時")?
         .context("無法讀取 CuaDriver.app 權限")
     })?;
-    let data = serde_json::from_slice(&output.stdout).context("無法讀取 Cua Driver 權限回覆")?;
-    reported_access(data)
+    serde_json::from_slice(&output.stdout).context("無法讀取 Cua Driver 權限回覆")
 }
 
 #[derive(Deserialize)]
@@ -95,6 +101,21 @@ struct ActionOutcome {
 #[derive(Deserialize)]
 struct Delivery {
     mode: ActionDeliveryMode,
+}
+
+impl ActionOutcome {
+    fn check(self, name: &str) -> Result<()> {
+        // Scoped events can be dispatched even if the app leaves its pixels unchanged.
+        ensure!(
+            matches!(
+                self.effect,
+                ActionEffect::Confirmed | ActionEffect::Unverifiable
+            ),
+            "Cua Driver {name} 派送未完成（{:?}）",
+            self.effect
+        );
+        background::check_delivery(self.route, self.delivery.map(|delivery| delivery.mode))
+    }
 }
 
 pub struct Desktop {
@@ -116,6 +137,15 @@ impl Desktop {
         arguments: Value,
         cancel: Option<&Cancel>,
     ) -> Result<mcp::ToolReply> {
+        self.call_tool(name, arguments, cancel)?.checked(name)
+    }
+
+    fn call_tool(
+        &mut self,
+        name: &str,
+        arguments: Value,
+        cancel: Option<&Cancel>,
+    ) -> Result<mcp::ToolReply> {
         if let Some(cancel) = cancel {
             cancel.check()?;
         }
@@ -124,7 +154,7 @@ impl Desktop {
         }
         let session = self.session.as_mut().unwrap();
         match self.rt.block_on(session.tool(name, arguments, cancel)) {
-            Ok(reply) => reply.checked(name),
+            Ok(reply) => Ok(reply),
             Err(error) => {
                 // A request may have reached the daemon. Discard the session
                 // and let the job fail without replaying that request.
@@ -147,8 +177,24 @@ impl Desktop {
         )
     }
 
+    /// Allow Cua's MCP launcher to restore a daemon stopped between jobs.
+    /// Repeat only this preflight, before doing anything to the target.
+    pub fn prepare_access(&mut self) -> Result<Access> {
+        let had_session = self.session.is_some();
+        let access = self.access();
+        if had_session
+            && access.is_err()
+            && (self.session.is_none()
+                || permission_status().is_ok_and(|status| status["daemon_running"] == false))
+        {
+            self.close_session();
+            return self.access();
+        }
+        access
+    }
+
     pub fn apps(&mut self) -> Result<Vec<AppInfo>> {
-        self.access()?;
+        self.prepare_access()?;
         let reply = self.tool("list_apps", json!({}), None)?;
         let list: ListAppsOutput = serde_json::from_value(reply.structured_content)
             .context("Cua 應用程式清單格式不相容")?;
@@ -204,7 +250,7 @@ impl Desktop {
             mode,
             desktop: self,
             window,
-            last: None,
+            action_session: None,
             _activity: (mode == Mode::Execute).then(background::Activity::begin),
         }
     }
@@ -220,14 +266,38 @@ pub struct LiveWindow<'a> {
     mode: Mode,
     desktop: &'a mut Desktop,
     window: &'a Window,
-    last: Option<image::RgbImage>,
+    action_session: Option<&'static str>,
     _activity: Option<background::Activity>,
 }
 
 impl LiveWindow<'_> {
+    pub fn hide_cli_cursor(&mut self) -> Result<()> {
+        self.desktop
+            .call_tool(
+                "set_agent_cursor",
+                json!({"session": CLI_SESSION, "enabled": false}),
+                None,
+            )?
+            .check_cursor_hidden()?;
+        self.action_session = Some(CLI_SESSION);
+        Ok(())
+    }
+
+    fn window_tool(
+        &mut self,
+        name: &str,
+        mut arguments: Value,
+        cancel: Option<&Cancel>,
+    ) -> Result<mcp::ToolReply> {
+        if let Some(session) = self.action_session {
+            arguments["session"] = json!(session);
+        }
+        self.desktop.tool(name, arguments, cancel)
+    }
+
     fn capture(&mut self, tree: bool) -> Result<(WindowStateOutput, Vec<u8>)> {
         let window = self.window;
-        let reply = self.desktop.tool(
+        let reply = self.window_tool(
             "get_window_state",
             json!({
                 "pid": window.pid,
@@ -273,28 +343,12 @@ impl LiveWindow<'_> {
         }
     }
 
-    fn dispatch(&mut self, name: &str, arguments: Value, cancel: &Cancel) -> Result<ActionEffect> {
-        let result = self.desktop.tool(name, arguments, Some(cancel))?;
+    fn dispatch(&mut self, name: &str, arguments: Value, cancel: &Cancel) -> Result<()> {
+        let result = self.window_tool(name, arguments, Some(cancel))?;
         // Summaries can contain the user's text. Only consume the typed outcome.
         let action: ActionOutcome = serde_json::from_value(result.structured_content)
             .map_err(|_| anyhow::anyhow!("Cua Driver {name} 派送結果格式不相容"))?;
-        ensure!(
-            matches!(
-                action.effect,
-                ActionEffect::Confirmed | ActionEffect::Unverifiable
-            ),
-            "Cua Driver {name} 派送未完成（{:?}）",
-            action.effect
-        );
-        background::check_delivery(action.route, action.delivery.map(|d| d.mode))?;
-        Ok(action.effect)
-    }
-
-    fn finish_keyboard(&mut self) -> Result<()> {
-        // Key events often have no observable visual effect. Don't retry, or
-        // use the old screenshot as evidence for a later click.
-        self.last = None;
-        self.check_target()
+        action.check(name)
     }
 
     fn check_window(&mut self) -> Result<()> {
@@ -350,8 +404,8 @@ impl DesktopDriver for LiveWindow<'_> {
         cancel.check()?;
         let (state, bytes) = self.capture(tree)?;
         cancel.check()?;
-        let image = image::load_from_memory(&bytes)?.into_rgb8();
-        let (width, height) = image.dimensions();
+        let image = image::load_from_memory(&bytes)?;
+        let (width, height) = (image.width(), image.height());
         let anchor = if label.is_empty() {
             Point { x: 0., y: 0. }
         } else {
@@ -360,7 +414,6 @@ impl DesktopDriver for LiveWindow<'_> {
                 None => crate::vision::anchor(&bytes, label, width, height, cancel)?,
             }
         };
-        self.last = Some(image);
         let snap = &state.images[0];
         Ok(Frame {
             width,
@@ -388,45 +441,20 @@ impl DesktopDriver for LiveWindow<'_> {
         };
         arguments["target"] = json!(self.target());
         arguments["delivery_mode"] = json!("background");
-        self.check_target()?;
-        self.dispatch(name, arguments, cancel)?;
-        self.finish_keyboard()
+        self.dispatch(name, arguments, cancel)
     }
 }
 
 impl LiveWindow<'_> {
     fn click(&mut self, point: Point, cancel: &Cancel) -> Result<()> {
-        Access::live(Mode::Execute).check(self.desktop.access()?)?;
-        let before = match self.last.take() {
-            Some(frame) => frame,
-            None => {
-                let (_, bytes) = self.capture(false)?;
-                self.check_target()?;
-                image::load_from_memory(&bytes)?.into_rgb8()
-            }
-        };
-        let effect = self.dispatch(
+        self.dispatch(
             "click",
             serde_json::to_value(click_input(self.window, point))?,
             cancel,
         )?;
-        // Pixel input frequently has no accessibility acknowledgement. Observe
-        // the clicked area instead of blindly replaying an uncertain event.
-        for delay in [180, 320] {
-            std::thread::sleep(Duration::from_millis(delay));
-            let (_, bytes) = self.capture(false)?;
-            let after = image::load_from_memory(&bytes)?.into_rgb8();
-            ensure!(
-                before.dimensions() == after.dimensions(),
-                "視窗解析度已改變"
-            );
-            self.check_target()?;
-            if effect == ActionEffect::Confirmed || changed(&before, &after, point) {
-                self.last = Some(after);
-                return Ok(());
-            }
-        }
-        bail!("無法確認點擊區域有變化")
+        // Preserve pacing for apps which handle the click asynchronously.
+        std::thread::sleep(Duration::from_millis(180));
+        Ok(())
     }
 }
 
@@ -447,21 +475,6 @@ fn click_input(window: &Window, point: Point) -> ClickInput {
     }
 }
 
-fn changed(before: &image::RgbImage, after: &image::RgbImage, point: Point) -> bool {
-    let (x, y) = (point.x as u32, point.y as u32);
-    let mut diff = 0;
-    for row in y.saturating_sub(48)..(y + 48).min(before.height()) {
-        for col in x.saturating_sub(48)..(x + 48).min(before.width()) {
-            let a = before.get_pixel(col, row);
-            let b = after.get_pixel(col, row);
-            if a.0.into_iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 32) {
-                diff += 1
-            }
-        }
-    }
-    diff >= 180
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -477,7 +490,21 @@ mod tests {
         assert_eq!(reported_access(status.clone()).unwrap(), Access::WINDOWS);
         status["source"]["attribution"] = json!("caller");
         assert!(reported_access(status).is_err());
-        assert!(reported_access(json!({"daemon_running": false})).is_err());
+    }
+
+    #[test]
+    fn unavailable_daemon_points_to_cuas_terminal_guide() {
+        let error = reported_access(json!({"daemon_running": false})).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("背景服務"), "{message}");
+        assert!(
+            message.contains("cua-driver permissions grant"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("rustomation permissions --request"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -510,15 +537,28 @@ mod tests {
     }
 
     #[test]
-    fn local_evidence_ignores_unrelated_changes_and_clips_to_edges() {
-        let before = image::RgbImage::new(180, 180);
-        let mut after = before.clone();
-        for y in 0..16 {
-            for x in 0..16 {
-                after.put_pixel(x, y, image::Rgb([255, 255, 255]));
-            }
+    fn click_counts_as_sent_with_confirmed_background_delivery() {
+        let outcome = |effect, mode| ActionOutcome {
+            effect,
+            route: ActionRoute::SyntheticEvents,
+            delivery: Some(Delivery { mode }),
+        };
+        for effect in [ActionEffect::Confirmed, ActionEffect::Unverifiable] {
+            assert!(
+                outcome(effect, ActionDeliveryMode::Background)
+                    .check("click")
+                    .is_ok()
+            );
+            assert!(
+                outcome(effect, ActionDeliveryMode::Foreground)
+                    .check("click")
+                    .is_err()
+            );
         }
-        assert!(!changed(&before, &after, Point { x: 179., y: 179. }));
-        assert!(changed(&before, &after, Point { x: 0., y: 0. }));
+        assert!(
+            outcome(ActionEffect::Refused, ActionDeliveryMode::Background)
+                .check("click")
+                .is_err()
+        );
     }
 }

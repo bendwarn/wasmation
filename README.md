@@ -1,6 +1,6 @@
 # Rustomation
 
-用 Rust 腳本自動操作指定的 macOS 視窗。你可以在桌面版編輯腳本，或用 CLI 編譯與執行。兩者都能先預覽點擊、按鍵、快捷鍵與文字輸入的順序。
+用 CLI 編譯、預覽與執行 Rust 自動化腳本，將點擊、按鍵、快捷鍵與文字輸入送往指定的 macOS 視窗。
 
 ## 安裝
 
@@ -12,38 +12,28 @@
 rustup target add wasm32-wasip2
 ```
 
-### 安裝桌面版
-
-```sh
-./scripts/bundle-macos.sh
-open dist/service/Rustomation.app
-```
-
 ### 安裝 CLI
 
 ```sh
 ./scripts/install-service.sh
-cargo install --path crates/rustomation --locked --no-default-features --bin rustomation
+cargo install --path crates/rustomation --locked --bin rustomation
 ./scripts/trust-client.sh "$(command -v rustomation)"
 rustomation --help
 ```
 
 ### macOS 權限
 
-列出或預覽實際視窗需要「螢幕錄製」，執行時還需要「輔助使用」。請先將官方 Cua Driver 安裝到 `/Applications/CuaDriver.app`。在桌面版按「開啟授權引導」，或執行 `rustomation permissions --request`，將權限授予 `CuaDriver.app`。完成後，用桌面版的「重新檢查」或 `rustomation permissions` 確認狀態。 [Cua Driver 安裝指南](https://cua.ai/docs/cua-driver/quickstart)
+列出或預覽實際視窗需要「螢幕錄製」，執行時還需要「輔助使用」。請先將官方 Cua Driver 安裝到 `/Applications/CuaDriver.app`。用 `rustomation permissions --request` 開啟授權引導，將權限授予 `CuaDriver.app`，再用 `rustomation permissions` 確認狀態。 [Cua Driver 安裝指南](https://cua.ai/docs/cua-driver/quickstart)
+
+`--request` 會在終端機顯示官方授權引導的進度，並等流程結束。Cua Driver 平時在背景執行，可用 `cua-driver permissions status --json` 查看 `daemon_running`。
 
 編譯和使用本機圖片預覽不需要 Cua Driver 或桌面權限。
 
+查權限及操作實際視窗時，Rustomation 會在需要時於背景啟動 Cua Driver 並等候連線。首次使用或權限遭撤銷時，請完成 macOS 授權引導。
+
 ## 使用說明
 
-**「背景執行」和 `rustomation run` 會操作實際視窗。** 請先預覽並核對目標視窗與操作順序。鍵盤輸入會送到目標視窗目前聚焦的欄位，已送出的操作無法撤回。
-
-### 使用桌面版
-
-1. 按「範例」載入鍵盤範例，或按「開啟」載入自己的 `.rs` 或相容的 `.wasm`。
-2. 按「重新整理」後選擇目標視窗。使用鍵盤範例時，請先在測試視窗聚焦空白文字欄位。
-3. 按「預覽」，核對目標視窗與操作順序後，再按「背景執行」。
-4. 執行時可切換到其他 App，請將目標視窗保留在目前桌面，避免移動、縮小或切換分頁。可從 Dock 查看進度，或回到 Rustomation 按「停止」。
+**`rustomation run` 會操作實際視窗。** 請先預覽並核對目標視窗與操作順序。鍵盤輸入會送到目標視窗目前聚焦的欄位，已送出的操作無法撤回。
 
 ### 使用 CLI
 
@@ -60,6 +50,8 @@ rustomation preview crates/rustomation-script/src/script.rs --window 1234
 rustomation run crates/rustomation-script/src/script.rs --window 1234
 ```
 
+CLI 會隱藏 Cua 的自動化游標，並把操作送到指定視窗。執行中可切到目標視窗。若正在使用鍵盤或滑鼠，腳本會等操作暫停後核對同一個視窗再繼續。畫面定位真的改變時會停止。進度中的「已派送」表示 Cua 已送出操作，畫面可以沒有變化。
+
 | 需求 | 命令 |
 | --- | --- |
 | 用本機截圖預覽 | `rustomation preview my_script.rs --image screenshot.png` |
@@ -72,7 +64,7 @@ rustomation run crates/rustomation-script/src/script.rs --window 1234
 
 ### 撰寫 Rust 腳本
 
-從[鍵盤範例](crates/rustomation-script/src/script.rs)開始。用 `plan()` 排列操作，包含點擊時須用 `anchor_text()` 指定定位文字。可加上 `target()` 自動選擇唯一符合條件的視窗。省略時，請在桌面版手動選窗，或在 CLI 指定 `--window`。
+從[鍵盤範例](crates/rustomation-script/src/script.rs)開始。用 `plan()` 排列操作，包含點擊時須用 `anchor_text()` 指定定位文字。可加上 `target()` 自動選擇唯一符合條件的視窗。省略時，請用 `--window` 指定實際視窗。
 
 在專案根目錄執行以下命令可開啟完整的腳本 API 文件。
 

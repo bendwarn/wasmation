@@ -21,8 +21,10 @@ struct Recorder {
     invalid_after: Option<usize>,
     uncertain: bool,
     busy_samples: std::cell::Cell<usize>,
+    input_during_check_at: Option<usize>,
     moved: bool,
     locations: usize,
+    frames: std::collections::VecDeque<Frame>,
 }
 
 impl DesktopDriver for Recorder {
@@ -33,6 +35,9 @@ impl DesktopDriver for Recorder {
     fn locate(&mut self, label: &str, _: &Cancel) -> Result<Frame> {
         ensure!(label == "搜尋" || label.is_empty(), "unexpected label");
         self.locations += 1;
+        if let Some(frame) = self.frames.pop_front() {
+            return Ok(frame);
+        }
         let mut frame = test_frame();
         if self.moved {
             frame.anchor.x += 5.;
@@ -47,6 +52,11 @@ impl DesktopDriver for Recorder {
     }
 
     fn check_target(&mut self) -> Result<()> {
+        if self.input_during_check_at == Some(self.operations.len()) {
+            self.input_during_check_at = None;
+            self.busy_samples.set(1);
+            anyhow::bail!("target unavailable during focus switch");
+        }
         ensure!(
             self.invalid_after != Some(self.operations.len()),
             "target lost"
@@ -330,6 +340,94 @@ fn input_pauses_the_next_point_and_rechecks_the_anchor_before_resuming() {
 }
 
 #[test]
+fn input_during_target_check_is_revalidated_before_dispatch() {
+    let mut driver = Recorder {
+        input_during_check_at: Some(1),
+        ..Default::default()
+    };
+    sample_job()
+        .dispatch(two_points(), &mut driver, &mut |_| {})
+        .unwrap();
+    assert_eq!(driver.locations, 1);
+    assert_eq!(driver.sent.len(), 2);
+}
+
+#[test]
+fn resume_distinguishes_locator_jitter_from_changed_pixels_or_dimensions() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use image::{ImageFormat, Rgb, RgbImage};
+    use std::io::Cursor;
+
+    let snapshot = |image: &RgbImage, anchor| {
+        let mut png = Cursor::new(Vec::new());
+        image.write_to(&mut png, ImageFormat::Png).unwrap();
+        Frame {
+            width: image.width(),
+            height: image.height(),
+            anchor,
+            image: Some(format!(
+                "data:image/png;base64,{}",
+                STANDARD.encode(png.into_inner())
+            )),
+        }
+    };
+    let window = Window {
+        pid: 1,
+        id: 2,
+        title: "測試視窗".into(),
+        app: "Example".into(),
+        bundle_id: None,
+        bounds: [0., 0., 200., 160.],
+    };
+    let anchor = Point { x: 100., y: 80. };
+    let mut image = RgbImage::from_pixel(200, 160, Rgb([255, 255, 255]));
+    for x in 90..110 {
+        image.put_pixel(x, 80, Rgb([0, 0, 0]));
+    }
+    let initial = snapshot(&image, anchor);
+    image.put_pixel(15, 15, Rgb([200, 200, 200]));
+    let shifted = Point { x: 102.5, y: 80. };
+    let after_switch = snapshot(&image, shifted);
+    for x in 90..93 {
+        image.put_pixel(x, 80, Rgb([255, 255, 255]));
+        image.put_pixel(x + 20, 80, Rgb([0, 0, 0]));
+    }
+    let moved = snapshot(&image, shifted);
+    let resized = snapshot(&RgbImage::new(201, 160), shifted);
+    let mut plan = (*two_points()).clone();
+    plan.window = Some(window.clone());
+    plan.frame = Frame {
+        image: None,
+        ..initial.clone()
+    };
+    for (observed, reason) in [
+        (after_switch, None),
+        (
+            moved,
+            Some("無法確認定位「搜尋」仍在原處（水平 +2.5、垂直 +0.0 px）"),
+        ),
+        (resized, Some("截圖尺寸已變更（200 × 160 → 201 × 160 px）")),
+    ] {
+        let mut driver = Recorder {
+            window: Some(window.clone()),
+            input_during_check_at: Some(1),
+            frames: [initial.clone(), observed].into(),
+            ..Default::default()
+        };
+        let result = Cancel::default().execute_live(&plan, &mut driver, &mut |_| {});
+        assert_eq!(driver.locations, 2);
+        if let Some(reason) = reason {
+            assert!(result.unwrap_err().to_string().contains(reason));
+            assert_eq!(driver.sent.len(), 1);
+        } else {
+            result.unwrap();
+            let points: Vec<_> = driver.sent.iter().map(|p| (p.x, p.y)).collect();
+            assert_eq!(points, [(0., 0.), (10., 10.)]);
+        }
+    }
+}
+
+#[test]
 fn cancellation_during_manual_input_prevents_relocating_or_clicking() {
     let job = sample_job();
     let mut driver = Recorder {
@@ -344,19 +442,6 @@ fn cancellation_during_manual_input_prevents_relocating_or_clicking() {
     assert!(result.is_err());
     assert_eq!(driver.locations, 0);
     assert!(driver.sent.is_empty());
-}
-
-#[test]
-fn closing_editor_cancels_build_but_explicit_stop_always_wins() {
-    let pending = Cancel::default();
-    pending.client_closed();
-    assert!(pending.hand_off().is_err());
-    let submitted = Cancel::default();
-    submitted.hand_off().unwrap();
-    submitted.client_closed();
-    assert!(!submitted.requested());
-    submitted.request();
-    assert!(submitted.requested());
 }
 
 #[test]
@@ -477,7 +562,7 @@ fn cancellation_or_target_loss_after_text_blocks_the_next_shortcut() {
             ..Default::default()
         };
         let cancel = Cancel::default();
-        let result = cancel.dispatch_actions(&plan, &mut driver, &mut |progress| {
+        let result = cancel.dispatch_actions(&plan, &plan.frame, &mut driver, &mut |progress| {
             if !lose_target && matches!(progress, Progress::Sent(1)) {
                 cancel.request();
             }

@@ -1,5 +1,4 @@
-//! Keep a user-started job running while the editor is in the Dock. Only
-//! sample aggregate HID state, never install an event tap or read key values.
+//! Keep a user-started job active in the background and sample aggregate HID state.
 use anyhow::{Result, ensure};
 use cua_driver_contract::{ActionDeliveryMode, ActionRoute};
 use objc2::{

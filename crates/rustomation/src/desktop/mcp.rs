@@ -1,16 +1,15 @@
 //! One stdio MCP session owned by the worker, backed by the official macOS app.
 use anyhow::{Context, Result, bail, ensure};
-use rustomation::{ipc::MAX_REPLY, run::Cancel};
+use rustomation::{ipc::MAX_REPLY, permissions::driver_executable, run::Cancel};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
     time::timeout,
 };
 
-const DRIVER: &str = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver";
 const PROTOCOL: &str = "2025-06-18";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUIRED_TOOLS: &[(&str, &[&str])] = &[
@@ -40,15 +39,6 @@ const REQUIRED_TOOLS: &[(&str, &[&str])] = &[
     ("type_text", &["target", "delivery_mode", "text"]),
 ];
 
-pub fn executable() -> Result<&'static Path> {
-    let path = Path::new(DRIVER);
-    ensure!(
-        path.is_file(),
-        "找不到 /Applications/CuaDriver.app，請依 Cua 官方流程安裝 Cua Driver"
-    );
-    Ok(path)
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolReply {
@@ -73,6 +63,26 @@ pub enum Content {
 }
 
 impl ToolReply {
+    pub fn check_cursor_hidden(self) -> Result<()> {
+        let refusal = &self.structured_content["refusal"];
+        if self.is_error
+            && refusal["code"] == "facility_unavailable"
+            && refusal["facility"] == "macos_cursor_overlay"
+            && matches!(
+                refusal["reason"].as_str(),
+                Some("not_enabled_by_host" | "suppressed_for_session")
+            )
+        {
+            return Ok(());
+        }
+        let reply = self.checked("set_agent_cursor")?;
+        ensure!(
+            reply.structured_content["enabled"] == false,
+            "Cua Driver 未確認已隱藏 CLI 游標"
+        );
+        Ok(())
+    }
+
     pub fn checked(self, name: &str) -> Result<Self> {
         if self.is_error {
             // Driver summaries can contain the text supplied to type_text.
@@ -87,7 +97,9 @@ impl ToolReply {
                 })
                 .unwrap_or("unknown");
             if code == "permissions_pending" {
-                bail!("CuaDriver.app 正在等待授權，請執行 rustomation permissions --request");
+                bail!(
+                    "Cua Driver 正在等待授權。請完成系統提示。若未出現提示，請在終端機執行 `cua-driver permissions grant`。"
+                );
             }
             bail!("Cua Driver {name} 未完成（{code}）");
         }
@@ -114,7 +126,7 @@ struct Protocol<R, W> {
 
 impl Session {
     pub async fn connect() -> Result<Self> {
-        let mut child = Command::new(executable()?)
+        let mut child = Command::new(driver_executable()?)
             .args(["mcp", "--legacy-mcp"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -175,7 +187,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Protocol<R, W> {
                 None,
             )
             .await
-            .context("無法連上 CuaDriver.app，請確認已啟動並完成官方授權")?;
+            .context("無法連上 Cua Driver 背景服務")?;
         ensure!(
             info["protocolVersion"] == PROTOCOL && info["serverInfo"]["name"] == "cua-driver",
             "Cua Driver MCP 協定不相容，需要 {PROTOCOL}"
@@ -283,6 +295,28 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Protocol<R, W> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn cli_cursor_must_be_hidden_or_unavailable() {
+        for (data, hidden) in [
+            (json!({"structuredContent": {"enabled": false}}), true),
+            (json!({"structuredContent": {"enabled": true}}), false),
+            (
+                json!({"isError": true, "structuredContent": {"refusal": {
+                    "code": "facility_unavailable", "facility": "macos_cursor_overlay",
+                    "reason": "not_enabled_by_host"
+                }}}),
+                true,
+            ),
+            (
+                json!({"isError": true, "structuredContent": {"code": "permission_denied"}}),
+                false,
+            ),
+        ] {
+            let reply: ToolReply = serde_json::from_value(data).unwrap();
+            assert_eq!(reply.check_cursor_hidden().is_ok(), hidden);
+        }
+    }
 
     fn run(f: impl std::future::Future<Output = Result<()>>) -> Result<()> {
         tokio::runtime::Builder::new_current_thread()

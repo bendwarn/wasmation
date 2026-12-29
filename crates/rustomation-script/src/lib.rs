@@ -2,7 +2,7 @@
 //!
 //! 每個腳本是一個 Rust 檔案。平台以 `wasm32-wasip2` 編譯它，呼叫
 //! [選窗](#選窗)、[定位](#定位) 和 [規劃](#規劃) 函式。預覽會執行規劃，
-//! 只有「背景執行」或 `rustomation run` 會把操作交給服務。
+//! `rustomation run` 會把操作交給背景服務。
 //!
 //! 腳本以 `use super::{Action, Point};` 匯入型別。
 //! [`WindowSelector`] 已在腳本範圍內，可以直接使用。
@@ -48,7 +48,7 @@
 //!
 //! ## 選窗
 //!
-//! `pub fn target() -> WindowSelector` 可省略，省略時需由 GUI 或 `--window` 指定。
+//! `pub fn target() -> WindowSelector` 可省略，省略時需用 `--window` 指定實際視窗。
 //! 自動選窗要求唯一符合的視窗，每項條件須為非空白字串，最多 4096 bytes。
 //! 以 `rustomation windows "brv" --rust` 產生條件。手動指定的視窗也必須符合已宣告的條件。
 //!

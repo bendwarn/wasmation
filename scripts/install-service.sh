@@ -1,5 +1,5 @@
 #!/bin/sh
-# Keep the installed worker when rebuilding the editor.
+# Keep the installed service unless an update is requested.
 set -eu
 cd "$(dirname "$0")/.."
 app="$HOME/Applications/Rustomation Service.app"
@@ -29,7 +29,7 @@ if [ -d "$app" ] && [ "${1:-}" != --update ]; then
     printf '保留已安裝的 %s\n' "$app"
     exit 0
 fi
-cargo build --locked -p rustomation --no-default-features --bin rustomation-service
+cargo build --locked -p rustomation --bin rustomation-service
 tmp=$(mktemp -d "$HOME/Applications/.rustomation.XXXXXXXX")
 trap 'if [ ! -e "$tmp/previous-service-backup" ]; then rm -rf "$tmp"; fi' EXIT
 bundle="$tmp/Rustomation Service.app"

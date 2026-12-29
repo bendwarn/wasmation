@@ -119,8 +119,8 @@ pub fn service(command: &str) -> Result<Status> {
     }
 }
 
-pub fn access(prompt: bool) -> Result<Access> {
-    let Reply::Permissions(access) = request(Request::Permissions { request: prompt })? else {
+pub fn access() -> Result<Access> {
+    let Reply::Permissions(access) = request(Request::Permissions { request: false })? else {
         bail!("無效的權限回覆")
     };
     Ok(access)
@@ -143,7 +143,6 @@ pub fn windows() -> Result<Vec<Window>> {
 pub struct Remote {
     pub window: Window,
     pub mode: Mode,
-    pub gui: bool,
 }
 
 impl DesktopDriver for Remote {
@@ -161,7 +160,7 @@ impl DesktopDriver for Remote {
                 window: self.window.clone(),
                 label: label.into(),
                 mode: self.mode,
-                image: self.gui,
+                image: false,
             },
             MAX_REQUEST,
         )?;
@@ -188,16 +187,12 @@ impl DesktopDriver for Remote {
         // The service may wait indefinitely for the user to finish typing.
         stream.set_read_timeout(None)?;
         let control = stream.try_clone()?;
-        if self.gui {
-            cancel.hand_off()?;
-        } else {
-            cancel.check()?;
-        }
+        cancel.check()?;
         ipc::send(
             &mut stream,
             &Request::Run {
                 plan: Box::new(plan),
-                detach: self.gui,
+                detach: false,
             },
             MAX_REQUEST,
         )?;
