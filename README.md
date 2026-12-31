@@ -1,6 +1,6 @@
-# Rustomation
+# wasmation
 
-用 CLI 編譯、預覽與執行 Rust 自動化腳本，將點擊、按鍵、快捷鍵與文字輸入送往指定的 macOS 視窗。
+用 CLI 編譯、預覽與執行 wasm 自動化腳本，讓指定的 macOS 視窗接收滑鼠動作、按鍵、文字輸入和欄位設值。
 
 ## 安裝
 
@@ -12,20 +12,21 @@
 rustup target add wasm32-wasip2
 ```
 
-### 安裝 CLI
+### 安裝 CLI 與背景服務
 
 ```sh
-./scripts/install-service.sh
-cargo install --path crates/rustomation --locked --bin rustomation
-./scripts/trust-client.sh "$(command -v rustomation)"
+cargo install --path . --locked
+rustomation service install
 rustomation --help
 ```
 
+Cargo 安裝 CLI 與背景服務執行檔。`rustomation service install` 會組裝服務 App，預設採用本機 ad hoc 簽章，並登記目前的 CLI 路徑。
+
 ### macOS 權限
 
-列出或預覽實際視窗需要「螢幕錄製」，執行時還需要「輔助使用」。請先將官方 Cua Driver 安裝到 `/Applications/CuaDriver.app`。用 `rustomation permissions --request` 開啟授權引導，將權限授予 `CuaDriver.app`，再用 `rustomation permissions` 確認狀態。 [Cua Driver 安裝指南](https://cua.ai/docs/cua-driver/quickstart)
+列出或預覽實際視窗需要「螢幕錄製」，執行時還需要「輔助使用」。請先將官方 Cua Driver 安裝到 `/Applications/CuaDriver.app`。用 `cua-driver permissions grant` 開啟授權引導，將權限授予 `CuaDriver.app`。 [Cua Driver 安裝指南](https://cua.ai/docs/cua-driver/quickstart)
 
-`--request` 會在終端機顯示官方授權引導的進度，並等流程結束。Cua Driver 平時在背景執行，可用 `cua-driver permissions status --json` 查看 `daemon_running`。
+用 `cua-driver permissions status --json` 確認背景服務和系統授權。用 `rustomation permissions my_script.rs` 檢查特定腳本所需的權限。
 
 編譯和使用本機圖片預覽不需要 Cua Driver 或桌面權限。
 
@@ -37,17 +38,17 @@ rustomation --help
 
 ### 使用 CLI
 
-以下範例使用專案內的鍵盤腳本。先在測試視窗聚焦空白文字欄位，再把 `1234` 換成 `windows` 列出的視窗 ID。
+以下範例使用專案內的鍵盤腳本。先在測試視窗聚焦空白文字欄位，再把 `1234` 換成 Cua Driver 回報的 `window_id`。
 
 ```sh
-rustomation windows
-rustomation preview crates/rustomation-script/src/script.rs --window 1234
+cua-driver call list_windows '{"on_screen_only":true}'
+rustomation preview templates/script/src/script.rs --window 1234
 ```
 
 核對預覽後，在同一個測試視窗執行。腳本會輸入 `Rustomation`。按 Ctrl+C 可停止後續操作。
 
 ```sh
-rustomation run crates/rustomation-script/src/script.rs --window 1234
+rustomation run templates/script/src/script.rs --window 1234
 ```
 
 CLI 會隱藏 Cua 的自動化游標，並把操作送到指定視窗。執行中可切到目標視窗。若正在使用鍵盤或滑鼠，腳本會等操作暫停後核對同一個視窗再繼續。畫面定位真的改變時會停止。進度中的「已派送」表示 Cua 已送出操作，畫面可以沒有變化。
@@ -56,7 +57,8 @@ CLI 會隱藏 Cua 的自動化游標，並把操作送到指定視窗。執行�
 | --- | --- |
 | 用本機截圖預覽 | `rustomation preview my_script.rs --image screenshot.png` |
 | 把腳本編譯成 WASM | `rustomation build my_script.rs -o my_script.wasm` |
-| 查詢 App 與 Bundle ID | `rustomation apps 關鍵字` |
+| 查詢 App 與 Bundle ID | `cua-driver call list_apps` |
+| 列出可見視窗 | `cua-driver call list_windows '{"on_screen_only":true}'` |
 | 為指定視窗產生 `target()` | `rustomation windows --id 1234 --rust` |
 | 查看或停止背景工作 | `rustomation service status`、`rustomation service stop` |
 
@@ -64,12 +66,22 @@ CLI 會隱藏 Cua 的自動化游標，並把操作送到指定視窗。執行�
 
 ### 撰寫 Rust 腳本
 
-從[鍵盤範例](crates/rustomation-script/src/script.rs)開始。用 `plan()` 排列操作，包含點擊時須用 `anchor_text()` 指定定位文字。可加上 `target()` 自動選擇唯一符合條件的視窗。省略時，請用 `--window` 指定實際視窗。
+從[鍵盤範例](templates/script/src/script.rs)開始。用 `plan()` 排列操作，有使用截圖座標時須用 `anchor_text()` 指定定位文字。可加上 `target()` 自動選擇唯一符合條件的視窗。省略時，請用 `--window` 指定實際視窗。
 
-在專案根目錄執行以下命令可開啟完整的腳本 API 文件。
+| 操作 | 腳本 API |
+| --- | --- |
+| 左鍵點擊或雙擊 | `Action::Click(point)`、`Action::DoubleClick(point)` |
+| 在指定位置捲動 | `Action::scroll(point, ScrollDirection::Down, 3)` |
+| 在同一視窗拖曳 | `Action::drag(start, end)` |
+| 設定原生文字欄位、滑桿或步進器 | `Action::set_value("欄位名稱或 AXIdentifier", "新值")` |
+| 按鍵與輸入 | `Action::press_key("cmd+a")`、`Action::type_text("文字")` |
+
+背景捲動和拖曳視 App 與控制項而定。Cua 拒絕派送時，腳本會停在該步。設值須找到唯一的原生控制項並讀回確認，預覽只顯示字數。舊版 `input-script` WASM 須用 Rust 原始碼重新編譯。 [Cua macOS 操作支援](https://github.com/trycua/cua/blob/main/libs/cua-driver/docs/action-support.md#native-macos)
+
+在專案根目錄執行以下命令，再開啟文件中的 `script_api` 模組。
 
 ```sh
-cargo doc -p rustomation-script --locked --no-deps --open
+cargo doc --locked --no-deps --open
 ```
 
 只編譯並執行你信任的腳本。避免將密碼寫進腳本，原始碼與編譯成果可能留在本機快取。
@@ -77,8 +89,13 @@ cargo doc -p rustomation-script --locked --no-deps --open
 ### OCR 與服務更新
 
 - 安裝時可略過 OCR 語言設定。日後可用 `rustomation ocr-languages` 查詢支援語言，或用 `rustomation ocr-setup` 設定辨識語言。
-- 更新服務前，請先等工作結束。若服務仍在執行，用 `rustomation service shutdown` 關閉閒置服務，再從專案根目錄執行 `./scripts/install-service.sh --update`。
+- 更新服務前，請先等工作結束。若服務仍在執行，用 `rustomation service shutdown` 關閉閒置服務。再從專案根目錄執行以下命令，安裝新的執行檔並備份原有服務。
+
+```sh
+cargo install --path . --locked --force
+rustomation service install --update
+```
 
 ## 開發與貢獻
 
-本機建置及測試流程見[貢獻指南](CONTRIBUTING.md)。
+本機建置及測試流程見[貢獻指南](CONTRIBUTING.md)。上游追蹤項目見 [TODO](TODO.md)。

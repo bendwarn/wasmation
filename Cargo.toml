@@ -1,7 +1,48 @@
-[workspace]
-members = ["crates/rustomation-script", "crates/rustomation"]
-default-members = ["crates/rustomation"]
-resolver = "3"
+[package]
+name = "rustomation"
+default-run = "rustomation"
+version = "0.1.0"
+edition = "2024"
+description = "Run Rust and WebAssembly desktop automation scripts on macOS"
+publish = false
+
+[[bin]]
+name = "rustomation-service"
+path = "src/service_main.rs"
+
+[[bin]]
+name = "rustomation-dev"
+path = "src/dev_main.rs"
+required-features = ["dev-tools"]
+
+[features]
+dev-tools = []
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4.6", features = ["derive"] }
+dirs = "6"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["io-util", "process", "rt", "time"] }
+wasmtime = { version = "39", default-features = false, features = ["cache", "runtime", "component-model", "cranelift", "std"] }
+wasmtime-wasi = { version = "39", default-features = false, features = ["p2"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+syn = { version = "2", features = ["full"] }
+cua-driver-contract = { git = "https://github.com/trycua/cua.git", rev = "0ed7da29a625d5231db674ac6f50aa54cd417ef0" }
+
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAttributedString", "NSBitmapImageRep", "NSColor", "NSFont", "NSGraphics", "NSGraphicsContext", "NSImageRep", "NSRunningApplication", "NSStringDrawing", "NSWorkspace", "libc", "objc2-core-foundation"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes", "CGRemoteOperation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSLocale", "NSProcessInfo", "NSString"] }
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNObservation", "VNRequest", "VNRecognizeTextRequest", "VNRequestHandler", "objc2-core-foundation"] }
+
 
 [profile.dev]
 debug = 0
