@@ -40,7 +40,7 @@ impl Action {
     }
 
     /// 用精確的無障礙名稱或 AXIdentifier 設定原生文字欄位、滑桿或步進器。
-    /// 每次派送前，宿主會在綁定視窗重新尋找唯一的元素，並要求 Cua 確認新值。
+    /// 每次派送前，背景服務會在綁定視窗重新尋找唯一的元素，並要求 Cua 確認新值。
     /// 空字串可清空文字欄位。設值與輸入文字共用整批 16 KiB 的上限。
     pub fn set_value(element: impl Into<String>, value: impl Into<String>) -> Self {
         Self::SetValue(ValueEdit {

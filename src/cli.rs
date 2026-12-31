@@ -3,7 +3,7 @@ use crate::permissions::{Access, Permission, Usage};
 use crate::{
     cache_dir, compiler,
     planner::{Action as ScriptAction, Point, Runtime},
-    run::{Cancel, DesktopDriver, Frame, Job, Mode, Progress, Source},
+    run::{Anchor, Cancel, DesktopDriver, Frame, Job, Mode, Progress, Source},
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, CommandFactory, Parser, Subcommand};
@@ -401,6 +401,7 @@ fn execute(
     })?;
     let p = plan.context("腳本未回傳計畫")?;
     let f = &p.frame;
+    let description = p.anchor()?.label();
 
     let clicks = p
         .actions
@@ -432,15 +433,15 @@ fn execute(
         println!(
             "{}",
             json!({"window":window,"mode":if mode==Mode::Preview {"preview"} else {"run"},
-            "label":p.label,"width":f.width,"height":f.height,
-            "anchor":(!p.label.is_empty()).then_some(f.anchor),
+            "label":description,"width":f.width,"height":f.height,
+            "anchor":(!description.is_empty()).then_some(f.anchor),
             "actions":actions,"points":points,"completed":completed,"clicks":clicks})
         );
     } else {
-        let label = if p.label.is_empty() {
+        let label = if description.is_empty() {
             "視窗操作"
         } else {
-            &p.label
+            description
         };
         println!("{label}  {}×{}  {} 步", f.width, f.height, p.actions.len());
         for (i, action) in p.actions.iter().enumerate() {
@@ -453,15 +454,30 @@ fn execute(
 
 struct Picture(Vec<u8>);
 impl DesktopDriver for Picture {
-    #[cfg(target_os = "macos")]
-    fn locate(&mut self, label: &str, cancel: &Cancel) -> Result<Frame> {
-        let (width, height) = image::ImageReader::new(std::io::Cursor::new(&self.0))
-            .with_guessed_format()?
-            .into_dimensions()?;
-        let anchor = if label.is_empty() {
-            Point { x: 0., y: 0. }
-        } else {
-            crate::vision::anchor(&self.0, label, width, height, cancel)?
+    fn locate(&mut self, locator: Anchor<'_>, cancel: &Cancel) -> Result<Frame> {
+        let reader =
+            image::ImageReader::new(std::io::Cursor::new(&self.0)).with_guessed_format()?;
+        let (width, height, anchor) = match locator {
+            Anchor::Image(reference) => {
+                let image = reader.decode()?;
+                (
+                    image.width(),
+                    image.height(),
+                    reference.locate(&image, cancel)?,
+                )
+            }
+            #[cfg(target_os = "macos")]
+            Anchor::Text(label) => {
+                let (width, height) = reader.into_dimensions()?;
+                let anchor = if label.is_empty() {
+                    Point { x: 0., y: 0. }
+                } else {
+                    crate::vision::anchor(&self.0, label, width, height, cancel)?
+                };
+                (width, height, anchor)
+            }
+            #[cfg(not(target_os = "macos"))]
+            Anchor::Text(_) => bail!("文字定位目前需要 macOS"),
         };
         Ok(Frame {
             width,
@@ -469,10 +485,6 @@ impl DesktopDriver for Picture {
             anchor,
             image: None,
         })
-    }
-    #[cfg(not(target_os = "macos"))]
-    fn locate(&mut self, _: &str, _: &Cancel) -> Result<Frame> {
-        anyhow::bail!("圖片辨識目前需要 macOS")
     }
     fn check_target(&mut self) -> Result<()> {
         anyhow::bail!("圖片只支援預覽")

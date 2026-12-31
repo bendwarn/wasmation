@@ -159,14 +159,10 @@ pub(crate) fn decode_actions<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<Act
 }
 
 /// Validate the complete sequence before sending the first action.
-pub(crate) fn validate(actions: &[Action], width: u32, height: u32, label: &str) -> Result<()> {
+pub(crate) fn validate(actions: &[Action], width: u32, height: u32, anchored: bool) -> Result<()> {
     ensure!(
         !actions.is_empty() && actions.len() <= 256,
         "計畫需包含 1 至 256 個操作"
-    );
-    ensure!(
-        label.is_empty() || (!label.trim().is_empty() && label.len() <= 256),
-        "定位文字無效"
     );
     let mut seen = HashSet::new();
     let mut bytes = 0;
@@ -174,8 +170,8 @@ pub(crate) fn validate(actions: &[Action], width: u32, height: u32, label: &str)
         let n = i + 1;
         let check_point = |p: Point| -> Result<()> {
             ensure!(
-                !label.is_empty(),
-                "第 {n} 步使用截圖座標，請提供 anchor_text()"
+                anchored,
+                "第 {n} 步使用截圖座標，請提供 anchor_text() 或 anchor_image()"
             );
             ensure!(
                 (0.0..width as f64).contains(&p.x) && (0.0..height as f64).contains(&p.y),
@@ -265,11 +261,11 @@ mod tests {
     #[test]
     fn text_is_bounded_and_never_printed() {
         for invalid in ["".into(), "line\nbreak".into(), "界".repeat(5500)] {
-            assert!(validate(&[Action::TypeText(invalid)], 50, 50, "").is_err());
+            assert!(validate(&[Action::TypeText(invalid)], 50, 50, false).is_err());
         }
         let action = Action::TypeText("中文+abc".into());
         assert_eq!(action.description(), "輸入 6 字元");
-        validate(&[action], 50, 50, "").unwrap();
-        assert!(validate(&[Action::Click(Point { x: 1., y: 2. })], 50, 50, "").is_err());
+        validate(&[action], 50, 50, false).unwrap();
+        assert!(validate(&[Action::Click(Point { x: 1., y: 2. })], 50, 50, false).is_err());
     }
 }

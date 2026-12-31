@@ -17,6 +17,9 @@ mod defaults {
     pub fn anchor_text() -> Option<String> {
         None
     }
+    pub fn anchor_image() -> Option<Vec<u8>> {
+        None
+    }
 }
 
 mod script {
@@ -31,6 +34,10 @@ mod script {
     pub(super) fn declared_anchor() -> Option<String> {
         anchor_text().into()
     }
+    #[allow(clippy::useless_conversion)]
+    pub(super) fn declared_image() -> Option<Vec<u8>> {
+        anchor_image().into()
+    }
 }
 
 struct Script;
@@ -40,6 +47,9 @@ impl bindings::Guest for Script {
     }
     fn anchor_text() -> Option<String> {
         script::declared_anchor()
+    }
+    fn anchor_image() -> Option<Vec<u8>> {
+        script::declared_image()
     }
 
     // Scripts can return either Action values or legacy Point values.

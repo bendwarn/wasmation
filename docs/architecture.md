@@ -1,6 +1,6 @@
 # Rustomation CLI 架構
 
-CLI 讀取 `.rs` 或 `.wasm` 腳本，由腳本選窗或以 `--window` 指定視窗。Rust 宿主在需要時呼叫 Cargo 編譯腳本，再用 Wasmtime 執行元件。執行模式會透過 Unix socket 把操作計畫交給 Rustomation Service，由服務透過本機 MCP 呼叫持有 macOS 授權的 CuaDriver.app。
+`rustomation` CLI 讀取 `.rs` 或 `.wasm` 腳本，必要時呼叫 Cargo 編譯，再用 Wasmtime 執行腳本。CLI 根據腳本的條件或 `--window` 選定視窗，並產生操作計畫。`rustomation run` 透過 Unix socket 把計畫提交給本機背景服務（Rustomation Service）。背景服務透過本機 MCP 呼叫持有 macOS 授權的 CuaDriver.app。
 
 `rustomation service install` 將 Cargo 建置的服務組裝、簽署並安裝到 `~/Applications/Rustomation Service.app`，同時登記目前的 CLI 路徑。Cua Driver 由使用者依[官方流程][cua-install]安裝。缺少權限時，預覽會停止並提示授權。建置和操作方式見 [README](../README.md#安裝)。
 
@@ -24,7 +24,7 @@ sequenceDiagram
     participant H as rustomation CLI
     participant C as Cargo
     participant W as Wasmtime
-    participant S as Rustomation Service
+    participant S as 本機背景服務
     participant D as CuaDriver.app
     participant B as 目標視窗
     U->>H: 執行 preview 或 run，可加 --window 指定視窗
@@ -133,7 +133,7 @@ flowchart TD
     More -->|無| Done(["完成"])
 ```
 
-[macOS 背景執行](../src/desktop/background.rs) 在綁定執行目標時，以 `NSProcessInfo` 登記使用者發起的工作，允許系統正常休眠。工作完成、中止或失敗時會釋放登記。宿主透過 Core Graphics 查詢按鈕、修飾鍵狀態與最近輸入時間。CLI 透過專屬的 Cua session 隱藏自動化游標。Cua 仍可能在背景派送期間短暫改變焦點。切到同一個目標視窗時，服務會等候鍵鼠操作暫停，重新核對目標和定位再繼續。
+[macOS 背景執行](../src/desktop/background.rs) 在綁定執行目標時，以 `NSProcessInfo` 登記使用者發起的工作，允許系統正常休眠。工作完成、中止或失敗時會釋放登記。背景服務透過 Core Graphics 查詢按鈕、修飾鍵狀態與最近輸入時間，並以 CLI 專用的 Cua session 隱藏自動化游標。Cua 仍可能在背景派送期間短暫改變焦點。切到同一個目標視窗時，服務會等候鍵鼠操作暫停，重新核對目標和定位再繼續。
 
 如果 Cua 的背景點擊將鍵盤焦點移到同一 App 的另一個視窗，服務會在該步派送後嘗試恢復原本最前面的視窗。恢復前會核對前景 App、視窗順序和最近的鍵鼠操作。
 
@@ -141,11 +141,11 @@ flowchart TD
 
 ### 從單一 `.rs` 產生可載入的元件
 
-使用者需提供 `plan(...)`，計畫含點擊時還需要 `anchor_text()`，可加上 `target()` 宣告視窗條件。平台維護一份小型 Rust 函式庫範本，提供 `Action`、`Point`、`WindowSelector`、`Cargo.toml`、`Cargo.lock`、WIT 和 [`wit-bindgen` 匯出程式碼][guest-bindgen]。執行時將已載入的原始碼放入範本的 `src/script.rs`，再把編譯錯誤的行號映射回使用者的檔案。一般只有 `fn main()` 的程式需要先改成這份介面。
+使用者需提供 `plan(...)`，計畫含點擊時還需要 `anchor_text()` 或 `anchor_image()`，可加上 `target()` 宣告視窗條件。平台維護一份小型 Rust 函式庫範本，提供 `Action`、`Point`、`WindowSelector`、`Cargo.toml`、`Cargo.lock`、WIT 和 [`wit-bindgen` 匯出程式碼][guest-bindgen]。執行時將已載入的原始碼放入範本的 `src/script.rs`，再把編譯錯誤的行號映射回使用者的檔案。一般只有 `fn main()` 的程式需要先改成這份介面。
 
 [內建鍵盤範例](../templates/script/src/script.rs)可在測試視窗輸入文字。根目錄的 Cargo 套件提供 CLI 和背景服務，並嵌入 [`templates/script`](../templates/script/) 的 Rust API、WIT 與獨立的鎖定檔，讓快取中的腳本可用 `--locked` 編譯。
 
-宿主在快取的腳本專案目錄執行下列命令，從 `cdylib` 產物取得元件。Rust 的 [`wasm32-wasip2` 目標][rust-component]可直接產生 WebAssembly 元件。
+CLI 在快取的腳本專案目錄執行下列命令，從 `cdylib` 產物取得元件。Rust 的 [`wasm32-wasip2` 目標][rust-component]可直接產生 WebAssembly 元件。
 
 ```sh
 cargo build --locked --lib --target wasm32-wasip2 --message-format=json
@@ -154,42 +154,44 @@ cargo build --locked --lib --target wasm32-wasip2 --message-format=json
 - **首次建置**需有 Rust、Cargo、`wasm32-wasip2` 標準函式庫及範本依賴。缺少目標時，顯示 `rustup target add wasm32-wasip2` 的安裝提示。若直接載入相容的 `.wasm`，略過 Cargo。
 - **建置成功**須同時核對退出狀態及 [Cargo JSON 訊息][cargo-json]。只讀取本次目標套件的 `compiler-artifact` 內的 `.wasm`。失敗時顯示 `compiler-message` 和工具錯誤，不從輸出目錄撿舊檔。
 - **重複執行**以原始碼、範本、WIT、鎖定依賴、Rust 工具鏈、目標與建置選項辨識 WASM 版本。命中 `components/` 可跳過 Cargo 建置。Wasmtime 透過 `wasmtime/` 重用編譯結果，每次都用新的 Store 與實例規劃操作。
-- **編譯與執行分開管理。** Cargo 的[建置腳本][cargo-scripts]和[程序巨集][rust-macros]會在宿主上執行。第一版只編譯自有原始碼與信任的範本依賴。Wasmtime 的限制從載入元件才開始適用。
+- **編譯與執行分開管理。** Cargo 的[建置腳本][cargo-scripts]和[程序巨集][rust-macros]在本機建置環境執行。第一版只編譯自有原始碼與信任的範本依賴。Wasmtime 的限制從載入元件才開始適用。
 
 ## 架構與分工
 
-Rustomation CLI 以 [Wasmtime][wasmtime] 載入腳本元件。Rustomation Service 管理已提交的工作，透過本機 stdio MCP 把桌面操作交給 CuaDriver.app。
+CLI 在自己的程序內使用 [Wasmtime][wasmtime] 執行腳本。背景服務管理已提交的工作，透過本機 stdio MCP 把桌面操作交給 CuaDriver.app。
 
 ```mermaid
 flowchart TD
-    Host["Rust 宿主<br/>管理任務、驗證計畫、回報進度"]
+    subgraph CLIProcess["rustomation CLI 程序"]
+        CLI["選窗、規劃操作、回報進度"]
+        Wasm["WASM 執行環境<br/>Wasmtime"]
+        CLI -->|透過 WIT 傳入定位點及圖片尺寸| Wasm
+        Wasm -->|回傳有序的操作計畫| CLI
+    end
     Build["Cargo 與 rustc<br/>背景編譯腳本"]
-    Wasm["Wasmtime<br/>執行自有 WASM 元件"]
-    Service["Rustomation Service<br/>目標驗證與工作生命週期"]
+    Service["本機背景服務<br/>Rustomation Service"]
     Driver["CuaDriver.app<br/>macOS 權限、截圖與輸入"]
     OCR["macOS Vision<br/>辨識視窗截圖中的文字"]
     App["目標視窗，例如 Brave"]
-    CLI["rustomation CLI"] --> Host
-    Host -->|預覽與執行結果| CLI
-    Host -->|需要編譯時提供 .rs| Build
-    Build -->|.wasm 或編譯診斷| Host
-    Host -->|WIT 傳入定位點及圖片尺寸| Wasm
-    Wasm -->|依序回傳點擊、按鍵與文字| Host
-    Host <-->|本機 Unix socket| Service
+    CLI -->|需要編譯時提供 .rs| Build
+    Build -->|.wasm 或編譯診斷| CLI
+    CLI <-->|本機 Unix socket| Service
     Service -->|本機 stdio MCP| Driver
     Driver --> App
     Driver -->|視窗快照| Service
+    CLI -->|本機截圖預覽需要文字定位時| OCR
+    OCR -->|文字與位置| CLI
     Service -->|需要文字定位時傳入截圖| OCR
     OCR -->|文字與位置| Service
 ```
 
 | 模組 | 職責 | 實作原則 |
 | --- | --- | --- |
-| CLI | 讀取腳本、選擇視窗、輸出預覽與進度 | 可用 `--json` 取得結構化輸出。 |
-| Rust 宿主 | 綁定目標視窗、排程、取消、驗證結果 | 第一版一次跑一個任務。預覽和執行共用同一套定位與驗證邏輯。 |
-| WASM 執行環境 | 載入符合 WIT 的元件，執行腳本規則 | 共用 Wasmtime Engine，啟用 `consume_fuel`。每次執行建立獨立 Store，透過 [`set_fuel`][wasmtime-store] 限制運算量。 |
+| CLI | 讀取腳本、選擇視窗、驗證計畫、輸出預覽與進度 | 可用 `--json` 取得結構化輸出。 |
+| WASM 執行環境（Wasmtime） | 載入符合 WIT 的元件，執行腳本函式 | 共用 Wasmtime Engine，啟用 `consume_fuel`。每次執行建立獨立 Store，透過 [`set_fuel`][wasmtime-store] 限制運算量。 |
+| 本機背景服務（Rustomation Service） | 讀取指定視窗、定位、重新驗證計畫，並交由 Cua 派送 | 一次執行一個桌面工作，處理等待、取消與派送進度。 |
 | 桌面操作 | 使用 Cua 取得[視窗快照][cua-state]、無障礙元素與截圖，將點擊、按鍵和文字送往指定視窗 | 用平台自己的 `DesktopDriver` 介面隔離 Cua 傳輸，測試時可替換為只記錄操作的實作。 |
-| 文字辨識 | 在 macOS 使用 Apple Vision，沿用繁體中文與英文辨識設定 | 從 Cua 取得同一張截圖，輸出左上角為原點的像素座標。更換 OCR 實作時維持相同座標契約。 |
+| 文字辨識 | 在 macOS 使用 Apple Vision，沿用繁體中文與英文辨識設定 | 辨識 Cua 擷取的視窗截圖或本機預覽圖片，輸出左上角為原點的像素座標。 |
 
 ## 本機服務協定
 
@@ -197,7 +199,7 @@ flowchart TD
 
 macOS 提供對端的使用者和程序身分。服務只接受執行檔路徑在 `~/.rustomation/clients` 的同帳戶程式。CLI 也核對服務的執行檔路徑。本機版以路徑識別用戶端，未做簽章驗證。能修改允許清單或替換其中執行檔的同帳戶程式仍可能取得相同能力。對於不受信任的第三方程式，請勿登記為用戶端。
 
-每個連線接受一個請求。JSON 採 UTF-8 編碼，前置 4 位元組大端序無號長度，長度不包含標頭。請求上限 128 KiB，單一回覆上限 48 MiB。查詢狀態的 JSON 內容為 `{"op":"status"}`。
+每個連線接受一個請求。JSON 採 UTF-8 編碼，前置 4 位元組大端序無號長度，長度不包含標頭。請求上限 256 KiB，單一回覆上限 48 MiB。查詢狀態的 JSON 內容為 `{"op":"status"}`。
 
 | op | 行為 |
 | --- | --- |
@@ -205,7 +207,9 @@ macOS 提供對端的使用者和程序身分。服務只接受執行檔路徑�
 | `permissions` | 傳入布林值 `request`。一般查詢會在服務閒置時連線 Cua，桌面工作進行中則直接讀取權限狀態。`true` 開啟 Cua 官方授權引導。 |
 | `apps`、`windows` | 取得可用的應用程式或可見視窗。 |
 | `locate` | 提供 `window`、`label`、`mode` 與 `image`。回傳像素寬高、定位點和選用的預覽圖。 |
+| `locate_image` | 以 Base64 編碼的參考 PNG `reference` 取代文字標籤，回傳相同的定位結果。 |
 | `run` | 提交 `plan` 與 `detach`。服務重新定位並驗證整批操作，再串流回傳 `message`、`clicked`、`key_sent` 或 `action_sent`（已派送步數）與最後的 `done` 或錯誤。 |
+| `run_image` | 提交含 `plan.anchor_image` 的圖像計畫。服務用同一張參考 PNG 重新定位，再依相同流程派送。 |
 
 `plan.actions` 依順序傳送 `Click`、`DoubleClick`、`Scroll`、`Drag`、`PressKey`、`TypeText` 或 `SetValue`。舊用戶端的 `plan.points` 仍能解讀成點擊。輸入文字和欄位值會透過本機 socket 傳送，CLI 預覽只顯示字數。
 
@@ -216,7 +220,7 @@ macOS 提供對端的使用者和程序身分。服務只接受執行檔路徑�
 工作服務從 `/Applications/CuaDriver.app` 啟動 [`cua-driver mcp --legacy-mcp`][cua-mcp]，用 stdio 連到官方 daemon。[轉接層](../src/desktop/mcp.rs) 在初始化時檢查 MCP 協定與各工具的必要參數。[Cargo.toml](../Cargo.toml) 裡的 `cua-driver-contract` 用於解析資料與保留 IPC 格式。已驗證的執行版本為 Cua Driver 0.87.0。
 
 1. **查權限、列窗、定位與執行時**共用服務的 Cua 連線流程。服務透過 `check_permissions` 確認權限歸於官方 App。若已有桌面工作，權限查詢可獨立讀取 `cua-driver permissions status --json`。
-2. **執行時**使用同一條 MCP 連線維持 session。`get_window_state` 要求原始像素尺寸的 PNG。宿主核對程序 ID 和視窗 ID，再由 Cua 逐步派送背景操作。座標操作限定在綁定的視窗。`SetValue` 另讀取同一視窗的無障礙樹，以唯一的名稱或 AXIdentifier 取得當次快照的元素 token，並要求 Cua 確認新值。
+2. **執行時**使用同一條 MCP 連線維持 session。`get_window_state` 要求原始像素尺寸的 PNG。背景服務核對程序 ID 和視窗 ID，再由 Cua 逐步派送背景操作。座標操作限定在綁定的視窗。`SetValue` 另讀取同一視窗的無障礙樹，以唯一的名稱或 AXIdentifier 取得當次快照的元素 token，並要求 Cua 確認新值。
 3. **連線失敗時**工作停止在最近一個已確認的步驟。再次執行會重新連線與擷取視窗，已送出的步驟留待使用者確認。
 4. **關閉服務時**先確認沒有進行中的桌面操作，再關閉服務持有的 MCP 連線。Cua daemon 有自己的生命週期。
 
@@ -227,7 +231,7 @@ macOS 提供對端的使用者和程序身分。服務只接受執行檔路徑�
 | 情境 | 權限檢查 |
 |---|---|
 | 本機圖片預覽 | 不操作桌面，不要求權限 |
-| 視窗清單、`target()`、`anchor_text()` | 螢幕錄製用於讀取標題與畫面。沒有輔助使用時，預覽略過無障礙樹，改用 Vision 辨識截圖。 |
+| 視窗清單、`target()` 與定位函式 | 螢幕錄製用於讀取標題與畫面。文字定位在無法取得無障礙樹時使用 Vision。圖像定位直接比對截圖。 |
 | 真實執行 `plan()` | 讀取視窗需要螢幕錄製，派送操作另需輔助使用。每步前重查，撤銷後停止。 |
 
 用 `rustomation permissions <script>` 核對腳本需要的權限。用 `cua-driver permissions status` 查看系統權限，或用 `cua-driver permissions grant` 開啟官方引導。
@@ -237,24 +241,25 @@ macOS 提供對端的使用者和程序身分。服務只接受執行檔路徑�
 | 情境 | 平台行為 |
 | --- | --- |
 | 首次使用或使用者撤銷權限 | 透過 [Cua 的權限介面][cua-permissions] 檢查「輔助使用」與「螢幕錄製」。使用者可開啟授權引導，返回後重新檢查。 |
-| 增加或修改既有介面的腳本 | 宿主載入新元件並檢查 WIT 是否相容，操作沿用 Cua App 的授權。 |
+| 增加或修改既有介面的腳本 | CLI 載入新元件並檢查 WIT 是否相容，操作沿用 Cua App 的授權。 |
 | 更新 CLI 或服務 | CLI 沿用已登記路徑。工作服務與官方 Cua Driver 各自更新。 |
-| 日後開放第三方腳本 | 另行設計可讀取的視窗與允許的操作。由宿主限制可呼叫的介面，避免把完整 Driver 傳給外掛。 |
+| 日後開放第三方腳本 | 另行設計可讀取的視窗與允許的操作，限制 WASM 腳本可呼叫的介面。 |
 
 ## Rust 腳本介面
 
-宿主與腳本範本共用 [Rust API 方法](../templates/script/src/api.rs)。在專案根目錄執行 `cargo doc --locked --no-deps --open`，再開啟 `script_api` 模組查閱完整介面與範例。[WIT 定義](../templates/script/wit/desktop.wit) 將新舊元件分成兩種介面。
+Rustomation 主程式與腳本範本共用 [Rust API 方法](../templates/script/src/api.rs)。在專案根目錄執行 `cargo doc --locked --no-deps --open`，再開啟 `script_api` 模組查閱完整介面與範例。完整匯出定義見 [WIT](../templates/script/wit/desktop.wit)。
 
-| WIT world | 元件匯出與宿主行為 |
+| WIT world | 元件匯出與 CLI 行為 |
 | --- | --- |
-| `input-script` | `anchor-text` 回傳選填文字，`actions` 回傳依序執行的 `click`、`double-click`、`scroll`、`drag`、`press-key`、`type-text` 或 `set-value`。未提供定位文字時略過 OCR，以原點規劃鍵盤或設值操作。舊版 `input-script` 元件須重新編譯。 |
-| `click-script` | 舊元件匯出 `planner`。宿主將 `plan` 回傳的座標逐一轉為點擊，保留原順序。 |
+| `input-script` | `anchor-text` 回傳選填文字，`actions` 回傳依序執行的 `click`、`double-click`、`scroll`、`drag`、`press-key`、`type-text` 或 `set-value`。未提供定位時以原點規劃鍵盤或設值操作。 |
+| `image-anchor` | 選用的 `anchor-image` 匯出，回傳參考 PNG 的位元組。既有文字定位元件沿用原本的匯出。 |
+| `click-script` | 舊元件匯出 `planner`。CLI 將 `plan` 回傳的座標逐一轉為點擊，保留原順序。 |
 
 Rust 腳本只需提供 `plan`，回傳 `Result<Vec<Action>, String>` 或舊有的 `Result<Vec<Point>, String>`。範本另支援 `target()`。每批至多 256 步，輸入文字與欄位值合計至多 16 KiB。用戶端和服務都在派送前檢查整批計畫。
 
 鍵盤操作送往指定視窗，實際接收輸入的欄位由 App 焦點決定。服務要求 Cua 回報背景派送，未能確認路徑或派送遭拒就停止，不會重送。按鍵可能沒有畫面變化，效果無從得知時只計為已派送，不保證 App 已接受輸入。
 
-宿主以 `wasmtime::component::bindgen!` 產生 Rust 綁定。Rust 標準函式庫可能帶入 WASI 介面。宿主連結 [WASI Preview 2][wasi-linker] 時使用[受限的執行環境][wasi-ctx]，不開放本機目錄、外部網路或直接鍵鼠操作。日後若腳本需要根據點擊後的畫面決定下一步，再擴充 WIT 介面。
+CLI 與 WASM 元件之間的 Rust 綁定由 `wasmtime::component::bindgen!` 在編譯時產生。Rust 標準函式庫可能帶入 WASI 介面。連結 [WASI Preview 2][wasi-linker] 時，Wasmtime 使用[受限的執行環境][wasi-ctx]，不開放本機目錄、外部網路或直接鍵鼠操作。日後若腳本需要根據點擊後的畫面決定下一步，再擴充 WIT 介面。
 
 ## 如何選擇視窗
 
@@ -269,7 +274,7 @@ Rust 腳本只需提供 `plan`，回傳 `Result<Vec<Action>, String>` 或舊有�
 | 跟隨前景視窗或游標 | 臨時操作 | 焦點會漂移，本版不採用 |
 | 瀏覽器分頁網址 | 同標題、不同網站 | 需要額外的瀏覽器整合，本版不支援 |
 
-Cua 的 `list_apps` 提供名稱和 Bundle ID。`list_windows` 提供每個視窗的 PID，宿主透過 macOS 的 `NSRunningApplication` 查該 PID 的 Bundle ID。腳本若已指定 Bundle ID，執行時查不到就視為不符。自動選窗成功後固定 PID、視窗 ID、標題、應用程式與範圍。每次點擊前檢查這份資料，發現變更就停止。
+Cua 的 `list_apps` 提供名稱和 Bundle ID。`list_windows` 提供每個視窗的 PID，背景服務透過 macOS 的 `NSRunningApplication` 查該 PID 的 Bundle ID。腳本若已指定 Bundle ID，執行時查不到就視為不符。自動選窗成功後固定 PID、視窗 ID、標題、應用程式與範圍。每次點擊前檢查這份資料，發現變更就停止。
 
 ## 驗證腳本
 
@@ -291,7 +296,7 @@ CLI 每次執行都會擷取視窗並重新規劃，提交後服務再核對截�
 
 | 專案 | 可以借用的做法 | 適用範圍 |
 | --- | --- | --- |
-| RsClaw | 用 [WIT 定義桌面介面][rs-wit]，由[宿主檢查操作權限][rs-host]。 | [一般點擊][rs-click]使用 Enigo。若擴充成互動式腳本，可參考它的宿主函式設計。 |
+| RsClaw | 用 [WIT 定義桌面介面][rs-wit]，由[外掛執行程式檢查操作權限][rs-host]。 | [一般點擊][rs-click]使用 Enigo。若擴充成互動式腳本，可參考它提供給 WASM 外掛的函式。 |
 | Robost 0.1.2 | 以 [WASI 標準輸入輸出交換 JSON][robost-host]，方便重播輸入。 | [鍵鼠操作][robost-input]與[模板比對][robost-vision]各自獨立。現階段採用 WIT 提供型別檢查。 |
 | [Zellij][zellij] | 將讀取狀態、變更狀態和輸入文字分開授權。 | 適合未來的第三方腳本管理，第一版自有腳本不需額外授權介面。 |
 

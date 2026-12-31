@@ -1,9 +1,9 @@
 #![doc = concat!(
     r#"# Rustomation 腳本 API
 
-每個腳本是一個 Rust 檔案。平台以 `wasm32-wasip2` 編譯它，呼叫
+每個腳本是一個 Rust 檔案。CLI 以 `wasm32-wasip2` 編譯腳本，再透過 Wasmtime 呼叫
 [選窗](#選窗)、[定位](#定位) 和 [規劃](#規劃) 函式。預覽會執行規劃，
-`rustomation run` 會把操作交給背景服務。
+`rustomation run` 會把操作計畫交給本機背景服務（Rustomation Service）。
 
 腳本以 `use super::{Action, Point};` 匯入型別。
 [`WindowSelector`] 已在腳本範圍內，可以直接使用。
@@ -11,7 +11,7 @@
 | 需求 | API |
 | --- | --- |
 | 指定來源 App 和標題 | [`WindowSelector::new`]、[`WindowSelector::bundle_id`]、[`WindowSelector::app`]、[`WindowSelector::title_contains`] |
-| 點擊或雙擊截圖上的像素 | [`Point`]、[`Action::Click`]、[`Action::DoubleClick`] |
+| 點擊或雙擊截圖上的像素 | `anchor_text()` 或 `anchor_image()` 搭配 [`Point`]、[`Action::Click`]、[`Action::DoubleClick`] |
 | 在視窗內捲動或拖曳 | [`Action::scroll`]、[`Action::drag`] |
 | 按單鍵或快捷鍵 | [`Action::press_key`] |
 | 輸入中文、英文或符號 | [`Action::type_text`] |
@@ -49,15 +49,30 @@ rustomation run keyboard.rs --window 1234
 
 ## 定位
 
-`pub fn anchor_text() -> String` 指定在視窗內尋找的文字。
-文字必須非空白且最多 256 bytes。宿主先嘗試無障礙元素，再用 OCR。找不到文字會停止。
-只用鍵盤或無障礙元素名稱的腳本可省略此函式，此時 `anchor` 為原點。畫面尺寸仍由實際截圖取得。
+`pub fn anchor_text() -> String` 指定要尋找的文字，必須非空白且最多 256 bytes。
+使用實際視窗時，背景服務會先在可用的無障礙元素中查找文字，再視需要使用 OCR。
+使用 `preview --image` 時，CLI 直接用 OCR 辨識本機圖片。找不到文字會停止。
+
+`pub fn anchor_image() -> Vec<u8>` 回傳參考 PNG 的位元組。請使用含有明暗差異的截圖裁片，
+檔案須在 64 KiB 以內，寬高各最多 256 像素。先比對原始倍率，找不到才將截圖縮半後重試。
+定位點為匹配區域的中心，一律換算成原始截圖像素。多處分數太接近時會停止。
+此函式適用於本機圖片預覽和實際視窗的預覽及執行。
+操作實際視窗時，CLI 和背景服務都需要支援圖像定位的版本。
+
+單檔 Rust 腳本可把 PNG 位元組寫成 `vec![...]`。以下指令讀取 `reference.png` 並印出可貼入腳本的函式。
+
+```sh
+bun -e 'const bytes = await Bun.file(process.argv[1]).bytes(); console.log("pub fn anchor_image() -> Vec<u8> { vec![" + bytes.join(", ") + "] }")' reference.png
+```
+
+文字與圖像定位擇一。只用鍵盤或無障礙元素名稱的腳本可以省略定位函式，此時 `anchor` 為原點。
+畫面尺寸仍由實際截圖取得。
 
 ## 規劃
 
 `plan(anchor: Point, width: u32, height: u32)` 接收定位中心和截圖寬高，單位均為像素。
 `plan` 必須回傳 1 至 256 個有序操作，或以 `Err(String)` 說明停止原因。
-舊的 `Result<Vec<Point>, String>` 仍可用於純點擊。點擊、雙擊、捲動和拖曳需要定位文字，
+舊的 `Result<Vec<Point>, String>` 仍可用於純點擊。點擊、雙擊、捲動和拖曳需要文字或圖像定位，
 座標必須在截圖內。同一位置的點擊和雙擊只能安排一次。
 下例在 Brave 中選擇標題含「測試表單」的視窗，先點「搜尋」標籤右方的輸入框，再輸入文字。距離需依實際畫面校準。
 

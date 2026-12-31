@@ -1,3 +1,11 @@
+# 人話
+
+[English](README.en.md)
+
+CuaDriver 只接收 json 作為指令，本 repo 目標為扮演橋梁，讓任何可編譯成 wasm 的程式都能操縱 CuaDriver，不用再勞煩 AI。
+
+讓凱薩的歸凱薩！
+
 # wasmation
 
 用 CLI 編譯、預覽與執行 wasm 自動化腳本，讓指定的 macOS 視窗接收滑鼠動作、按鍵、文字輸入和欄位設值。
@@ -66,7 +74,7 @@ CLI 會隱藏 Cua 的自動化游標，並把操作送到指定視窗。執行�
 
 ### 撰寫 Rust 腳本
 
-從[鍵盤範例](templates/script/src/script.rs)開始。用 `plan()` 排列操作，有使用截圖座標時須用 `anchor_text()` 指定定位文字。可加上 `target()` 自動選擇唯一符合條件的視窗。省略時，請用 `--window` 指定實際視窗。
+從[鍵盤範例](templates/script/src/script.rs)開始。用 `plan()` 排列操作。有使用截圖座標時，用 `anchor_text()` 指定定位文字，或用 `anchor_image()` 回傳參考 PNG 的位元組。可加上 `target()` 自動選擇唯一符合條件的視窗。省略時，請用 `--window` 指定實際視窗。
 
 | 操作 | 腳本 API |
 | --- | --- |

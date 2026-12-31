@@ -1,5 +1,6 @@
 //! One run owns one immutable script, one window and one cancellation flag.
 use crate::{
+    anchor_image::AnchorImage,
     compiler,
     input::validate,
     planner::{Action, Point, Runtime, Script},
@@ -71,7 +72,7 @@ impl Frame {
         self.width == other.width && self.height == other.height && close(self.anchor, other.anchor)
     }
 
-    fn check_after_wait(&self, fresh: &Self, reference: &Self, label: &str) -> Result<()> {
+    fn check_after_wait(&self, fresh: &Self, reference: &Self, anchor: Anchor<'_>) -> Result<()> {
         ensure!(
             self.width == fresh.width && self.height == fresh.height,
             "等待期間截圖尺寸已變更（{} × {} → {} × {} px），請重新預覽",
@@ -83,12 +84,14 @@ impl Frame {
 
         let dx = fresh.anchor.x - self.anchor.x;
         let dy = fresh.anchor.y - self.anchor.y;
+        let label = anchor.label();
         // Only the resume check can corroborate a small locator discrepancy
         // with pixels from the service's original, validated capture.
         const MAX_JITTER: f64 = 4.0;
         ensure!(
             close(self.anchor, fresh.anchor)
-                || (dx.abs() <= MAX_JITTER
+                || (matches!(anchor, Anchor::Text(_))
+                    && dx.abs() <= MAX_JITTER
                     && dy.abs() <= MAX_JITTER
                     && reference.anchor_pixels_match(fresh)),
             "等待期間無法確認定位「{label}」仍在原處（水平 {dx:+.1}、垂直 {dy:+.1} px），請重新預覽"
@@ -132,8 +135,39 @@ impl Frame {
     }
 }
 
+/// The source of a screenshot anchor. An empty text label omits positioning.
+#[derive(Clone, Copy)]
+pub enum Anchor<'a> {
+    Text(&'a str),
+    Image(&'a AnchorImage),
+}
+
+impl<'a> Anchor<'a> {
+    pub fn new(label: &'a str, image: Option<&'a AnchorImage>) -> Result<Self> {
+        if let Some(image) = image {
+            ensure!(
+                label.is_empty(),
+                "請擇一提供 anchor_text() 或 anchor_image()"
+            );
+            return Ok(Self::Image(image));
+        }
+        ensure!(
+            label.is_empty() || (!label.trim().is_empty() && label.len() <= 256),
+            "定位文字無效"
+        );
+        Ok(Self::Text(label))
+    }
+
+    pub fn label(self) -> &'a str {
+        match self {
+            Self::Text(label) => label,
+            Self::Image(_) => "參考圖",
+        }
+    }
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
-/// 綁定目標和畫面尺寸的完整計畫。序列化時包含實際輸入文字，請勿直接寫入日誌。
+/// 綁定目標和畫面尺寸的完整計畫。序列化時包含參考圖及輸入文字，請勿直接寫入日誌。
 pub struct Preview {
     pub window: Option<Window>,
     pub frame: Frame,
@@ -141,13 +175,20 @@ pub struct Preview {
     /// 按派送順序排列，每個動作各算一步。
     pub actions: Vec<Action>,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor_image: Option<AnchorImage>,
 }
 
 impl Preview {
+    pub fn anchor(&self) -> Result<Anchor<'_>> {
+        Anchor::new(&self.label, self.anchor_image.as_ref())
+    }
+
     /// 比對重新規劃的結果。座標各軸容許 1 像素差異，文字和按鍵必須完全相同。
     pub fn matches(&self, other: &Self) -> bool {
         self.window == other.window
             && self.label == other.label
+            && self.anchor_image == other.anchor_image
             && self.frame.aligned(&other.frame)
             && self.actions.len() == other.actions.len()
             && self
@@ -178,12 +219,13 @@ fn close(a: Point, b: Point) -> bool {
     (a.x - b.x).abs() <= 1.0 && (a.y - b.y).abs() <= 1.0
 }
 
-/// 供宿主預覽、提交及派送操作的介面。未實作鍵盤功能的驅動會拒絕鍵盤操作。
+/// 供 CLI 與背景服務定位、預覽、提交及派送操作的介面。
+/// 未實作鍵盤功能的驅動會拒絕鍵盤操作。
 pub trait DesktopDriver {
     fn window(&self) -> Option<&Window> {
         None
     }
-    fn locate(&mut self, label: &str, cancel: &Cancel) -> Result<Frame>;
+    fn locate(&mut self, anchor: Anchor<'_>, cancel: &Cancel) -> Result<Frame>;
     fn user_input_active(&self) -> bool {
         false
     }
@@ -270,20 +312,24 @@ impl Job {
             ensure!(rule.matches(w), "指定視窗不符合腳本的 target()，已停止");
         }
         let label = script.anchor()?;
-        report(Progress::Status(if label.is_empty() {
+        let anchor_image = script.anchor_image()?;
+        let locator = Anchor::new(&label, anchor_image.as_ref())?;
+        let description = locator.label();
+        report(Progress::Status(if description.is_empty() {
             "讀取目標視窗".into()
         } else {
-            format!("定位「{label}」")
+            format!("定位「{description}」")
         }));
-        let frame = driver.locate(&label, &self.cancel)?;
+        let frame = driver.locate(locator, &self.cancel)?;
         self.cancel.check()?;
         let actions = script.plan(frame.anchor, frame.width, frame.height)?;
-        validate(&actions, frame.width, frame.height, &label)?;
+        validate(&actions, frame.width, frame.height, !description.is_empty())?;
         let plan = Arc::new(Preview {
             window,
             frame,
             actions,
             label,
+            anchor_image,
         });
         self.dispatch(plan, driver, &mut report)
     }
@@ -323,13 +369,14 @@ impl Cancel {
             plan.window.is_some() && plan.window.as_ref() == driver.window(),
             "未綁定目標視窗"
         );
+        let anchor = plan.anchor()?;
         validate(
             &plan.actions,
             plan.frame.width,
             plan.frame.height,
-            &plan.label,
+            !anchor.label().is_empty(),
         )?;
-        let fresh = driver.locate(&plan.label, self)?;
+        let fresh = driver.locate(anchor, self)?;
         ensure!(plan.frame.aligned(&fresh), "送出前定位已改變，請重新預覽");
         self.dispatch_actions(plan, &fresh, driver, report)
     }
@@ -366,9 +413,9 @@ impl Cancel {
             if !driver.user_input_active() {
                 let checked = (|| {
                     if waiting {
-                        let fresh = driver.locate(&plan.label, self)?;
-                        plan.frame
-                            .check_after_wait(&fresh, reference, &plan.label)?;
+                        let anchor = plan.anchor()?;
+                        let fresh = driver.locate(anchor, self)?;
+                        plan.frame.check_after_wait(&fresh, reference, anchor)?;
                     }
                     driver.check_target()
                 })();

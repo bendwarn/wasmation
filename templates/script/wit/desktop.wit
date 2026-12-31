@@ -71,7 +71,7 @@ world input-script {
 
     /// 一個依序送往綁定視窗的操作。預覽時只列出步驟。
     variant action {
-        /// 點擊截圖中的指定像素，需要提供 anchor_text()。
+        /// 點擊截圖中的指定像素，需要提供 anchor_text() 或 anchor_image()。
         click(point),
         /// 一個按鍵或快捷鍵，例如 tab 或 cmd+shift+z。
         press-key(string),
@@ -91,7 +91,14 @@ world input-script {
     export actions: func(anchor: point, width: u32, height: u32) -> result<list<action>, string>;
 }
 
+// Separate optional export keeps existing input-script components compatible.
+world image-anchor {
+    /// 回傳用來定位的參考 PNG。文字和圖像定位擇一。
+    export anchor-image: func() -> option<list<u8>>;
+}
+
 world targeted-input-script {
     include input-script;
     include target-spec;
+    include image-anchor;
 }

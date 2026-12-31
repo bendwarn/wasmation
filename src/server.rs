@@ -5,7 +5,7 @@ use rustomation::{
     ipc::{self, MAX_REPLY, MAX_REQUEST, Reply, Request, Status},
     permissions::Access,
     planner::Action,
-    run::{Cancel, DesktopDriver, Mode, Preview, Progress},
+    run::{Anchor, Cancel, DesktopDriver, Mode, Preview, Progress, Window},
 };
 use std::{
     fs::{self, File},
@@ -215,22 +215,28 @@ impl Service {
                 label,
                 mode,
                 image,
-            } => {
-                ensure!(
-                    label.is_empty() || (!label.trim().is_empty() && label.len() <= 256),
-                    "定位文字無效"
-                );
-                let cancel = Cancel::default();
-                let mut frame = with_cancel_listener(stream, &cancel, true, |_| {
-                    Access::live(mode).check(desktop.prepare_access()?)?;
-                    desktop.bind(&window, mode).locate(&label, &cancel)
-                })?;
-                if !image {
-                    frame.image = None;
-                }
-                Ok(Reply::Frame(frame))
-            }
-            Request::Run { plan, detach } => {
+            } => locate(
+                desktop,
+                stream,
+                &window,
+                Anchor::new(&label, None)?,
+                mode,
+                image,
+            ),
+            Request::LocateImage {
+                window,
+                reference,
+                mode,
+                image,
+            } => locate(
+                desktop,
+                stream,
+                &window,
+                Anchor::Image(&reference),
+                mode,
+                image,
+            ),
+            Request::Run { plan, detach } | Request::RunImage { plan, detach } => {
                 let window = plan.window.as_ref().context("缺少目標視窗")?;
                 Access::live(Mode::Execute).check(desktop.prepare_access()?)?;
                 let mut live = desktop.bind(window, Mode::Execute);
@@ -300,6 +306,25 @@ impl Service {
     }
 }
 
+fn locate(
+    desktop: &mut Desktop,
+    stream: &mut UnixStream,
+    window: &Window,
+    anchor: Anchor<'_>,
+    mode: Mode,
+    image: bool,
+) -> Result<Reply> {
+    let cancel = Cancel::default();
+    let mut frame = with_cancel_listener(stream, &cancel, true, |_| {
+        Access::live(mode).check(desktop.prepare_access()?)?;
+        desktop.bind(window, mode).locate(anchor, &cancel)
+    })?;
+    if !image {
+        frame.image = None;
+    }
+    Ok(Reply::Frame(frame))
+}
+
 fn with_cancel_listener<T>(
     stream: &mut UnixStream,
     cancel: &Cancel,
@@ -360,6 +385,7 @@ mod tests {
                 pause_after_first: false,
                 plan: Preview {
                     label: "Target".into(),
+                    anchor_image: None,
                     window: Some(Window {
                         id: 7,
                         pid: 9,
@@ -386,7 +412,7 @@ mod tests {
         fn window(&self) -> Option<&Window> {
             self.plan.window.as_ref()
         }
-        fn locate(&mut self, _: &str, _: &Cancel) -> Result<Frame> {
+        fn locate(&mut self, _: Anchor<'_>, _: &Cancel) -> Result<Frame> {
             Ok(self.plan.frame.clone())
         }
         fn check_target(&mut self) -> Result<()> {

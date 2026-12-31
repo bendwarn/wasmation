@@ -89,7 +89,10 @@ fn probe(binary: &Path, route: &str) -> Result<()> {
     let cancel = Cancel::default();
     let mut live = desktop.bind(&target, Mode::Execute);
     let action = match route {
-        "click" => Action::Click(live.locate("Parallel button", &cancel)?.anchor),
+        "click" => Action::Click(
+            live.locate(Anchor::Text("Parallel button"), &cancel)?
+                .anchor,
+        ),
         "press_key" => Action::PressKey("x".into()),
         _ => Action::TypeText("automation".into()),
     };

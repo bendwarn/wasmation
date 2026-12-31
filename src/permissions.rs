@@ -42,7 +42,7 @@ impl Permission {
 
     pub fn reason(self) -> &'static str {
         match self {
-            Self::ScreenRecording => "讀取視窗標題或擷取畫面定位文字",
+            Self::ScreenRecording => "讀取視窗標題或擷取畫面作為定位依據",
             Self::Accessibility => "對指定視窗點擊、按鍵或輸入文字",
         }
     }
@@ -145,7 +145,7 @@ impl Usage {
                 use syn::ext::IdentExt;
                 let name = function.sig.ident.unraw();
                 usage.target |= name == "target";
-                usage.anchor |= name == "anchor_text";
+                usage.anchor |= name == "anchor_text" || name == "anchor_image";
                 usage.plan |= name == "plan";
             }
         }

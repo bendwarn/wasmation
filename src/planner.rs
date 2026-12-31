@@ -1,7 +1,10 @@
 //! 以 Wasmtime 載入 WASM 元件，將新舊 WIT 介面轉為相同的 [`Action`] 序列。
 //!
 //! 重用 [`Runtime`]，每次預覽或執行都透過 [`Runtime::load`] 取得獨立的 [`Script`]。
-use crate::selector::{TargetSpec, WindowSelector};
+use crate::{
+    anchor_image::AnchorImage,
+    selector::{TargetSpec, WindowSelector},
+};
 use anyhow::{Context, Result, ensure};
 use std::{path::Path, sync::Mutex};
 use wasmtime::{
@@ -12,6 +15,9 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 mod legacy {
     wasmtime::component::bindgen!({path: "templates/script/wit", world: "click-script"});
+}
+mod image_anchor {
+    wasmtime::component::bindgen!({path: "templates/script/wit", world: "image-anchor"});
 }
 wasmtime::component::bindgen!({
     path: "templates/script/wit",
@@ -54,6 +60,7 @@ impl WasiView for State {
 pub struct Script {
     store: Store<State>,
     guest: Planner,
+    image_anchor: Option<image_anchor::ImageAnchor>,
     /// 腳本宣告的選窗規則。若為 `None`，執行時必須指定視窗。
     pub target: Option<WindowSelector>,
 }
@@ -64,7 +71,7 @@ impl Runtime {
         Self::new_with_disk_cache(None)
     }
 
-    /// 在宿主快取目錄下重用 Wasmtime 編譯結果。快取不可用時照常載入。
+    /// 在指定的快取目錄下重用 Wasmtime 編譯結果。快取不可用時照常載入。
     pub fn with_cache(root: &Path) -> Result<Self> {
         let mut config = CacheConfig::new();
         config.with_directory(root.join("wasmtime"));
@@ -106,6 +113,14 @@ impl Runtime {
     /// 僅檢查可連結性和規劃介面，無須執行元件程式碼。
     pub fn validate_interface(&self, bytes: &[u8]) -> Result<()> {
         let pre = self.prepare_component(bytes)?;
+        if pre
+            .component()
+            .get_export_index(None, "anchor-image")
+            .is_some()
+        {
+            image_anchor::ImageAnchorPre::new(pre.clone())
+                .context("WASM 的 anchor-image 匯出格式不相容")?;
+        }
         if pre.component().get_export_index(None, "actions").is_some() {
             InputScriptPre::new(pre)
                 .context("WASM 與 input-script 的 WIT 介面不相容，請重新編譯腳本")?;
@@ -158,15 +173,38 @@ impl Runtime {
         } else {
             None
         };
+        let image_anchor = if instance
+            .get_export_index(&mut store, None, "anchor-image")
+            .is_some()
+        {
+            Some(
+                image_anchor::ImageAnchor::new(&mut store, &instance)
+                    .context("WASM 的 anchor-image 匯出格式不相容")?,
+            )
+        } else {
+            None
+        };
         Ok(Script {
             store,
             guest,
+            image_anchor,
             target,
         })
     }
 }
 
 impl Script {
+    pub(crate) fn anchor_image(&mut self) -> Result<Option<AnchorImage>> {
+        let Some(export) = &self.image_anchor else {
+            return Ok(None);
+        };
+        export
+            .call_anchor_image(&mut self.store)
+            .context("無法讀取 anchor_image()")?
+            .map(AnchorImage::new)
+            .transpose()
+    }
+
     /// Empty when the script omits anchor_text().
     pub fn anchor(&mut self) -> Result<String> {
         let label = match &self.guest {

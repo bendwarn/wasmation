@@ -7,7 +7,7 @@ mod parallel_test;
 use crate::{
     permissions::{self, Access},
     planner::{Action, Point, ValueEdit},
-    run::{Cancel, DesktopDriver, Frame, Mode, Window},
+    run::{Anchor, Cancel, DesktopDriver, Frame, Mode, Window},
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -464,7 +464,7 @@ impl DesktopDriver for LiveWindow<'_> {
         self.check_window()
     }
 
-    fn locate(&mut self, label: &str, cancel: &Cancel) -> Result<Frame> {
+    fn locate(&mut self, locator: Anchor<'_>, cancel: &Cancel) -> Result<Frame> {
         cancel.check()?;
         let access = self.desktop.access()?;
         Access::live(self.mode).check(access)?;
@@ -472,19 +472,20 @@ impl DesktopDriver for LiveWindow<'_> {
         self.check_window()?;
         // A preview can use OCR alone. Never request an AX tree if the
         // host has no Accessibility grant.
-        let tree = !label.is_empty() && access.accessibility;
+        let tree =
+            matches!(locator, Anchor::Text(label) if !label.is_empty()) && access.accessibility;
         cancel.check()?;
         let (state, bytes) = self.capture(tree)?;
         cancel.check()?;
         let image = image::load_from_memory(&bytes)?;
         let (width, height) = (image.width(), image.height());
-        let anchor = if label.is_empty() {
-            Point { x: 0., y: 0. }
-        } else {
-            match self.ax_anchor(&state, label, width, height) {
+        let anchor = match locator {
+            Anchor::Text("") => Point { x: 0., y: 0. },
+            Anchor::Text(label) => match self.ax_anchor(&state, label, width, height) {
                 Some(point) => point,
                 None => crate::vision::anchor(&bytes, label, width, height, cancel)?,
-            }
+            },
+            Anchor::Image(reference) => reference.locate(&image, cancel)?,
         };
         let snap = &state.images[0];
         Ok(Frame {

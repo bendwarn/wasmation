@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rustomation::{
     ipc::{self, MAX_REPLY, MAX_REQUEST, Reply, Request, Status},
     permissions::Access,
-    run::{Cancel, DesktopDriver, Frame, Mode, Preview, Progress, Window},
+    run::{Anchor, Cancel, DesktopDriver, Frame, Mode, Preview, Progress, Window},
 };
 use std::{
     io::{self, Write},
@@ -74,9 +74,16 @@ fn connect(start: bool) -> Result<UnixStream> {
 }
 
 fn read(stream: &mut UnixStream) -> Result<Reply> {
-    ipc::receive::<Reply>(stream, MAX_REPLY)
-        .context("服務連線中斷，請檢查 ~/.rustomation/clients 與服務狀態，勿直接重送操作")?
-        .checked()
+    let reply = ipc::receive::<Reply>(stream, MAX_REPLY)
+        .context("服務連線中斷，請檢查 ~/.rustomation/clients 與服務狀態，勿直接重送操作")?;
+    if let Reply::Error(message) = &reply
+        && ["locate_image", "run_image"]
+            .iter()
+            .any(|op| message.starts_with(&format!("unknown variant `{op}`")))
+    {
+        bail!("背景服務尚不支援 anchor_image()，請更新 Rustomation Service");
+    }
+    reply.checked()
 }
 
 fn request(req: Request) -> Result<Reply> {
@@ -161,21 +168,26 @@ impl DesktopDriver for Remote {
     fn window(&self) -> Option<&Window> {
         Some(&self.window)
     }
-    fn locate(&mut self, label: &str, cancel: &Cancel) -> Result<Frame> {
+    fn locate(&mut self, anchor: Anchor<'_>, cancel: &Cancel) -> Result<Frame> {
         cancel.check()?;
         let mut stream = connect(true)?;
         let control = stream.try_clone()?;
         cancel.check()?;
-        ipc::send(
-            &mut stream,
-            &Request::Locate {
+        let request = match anchor {
+            Anchor::Text(label) => Request::Locate {
                 window: self.window.clone(),
                 label: label.into(),
                 mode: self.mode,
                 image: false,
             },
-            MAX_REQUEST,
-        )?;
+            Anchor::Image(reference) => Request::LocateImage {
+                window: self.window.clone(),
+                reference: reference.clone(),
+                mode: self.mode,
+                image: false,
+            },
+        };
+        ipc::send(&mut stream, &request, MAX_REQUEST)?;
         let Reply::Frame(frame) = with_cancel_signal(control, cancel, || read(&mut stream))? else {
             bail!("無效的定位回覆")
         };
@@ -200,14 +212,18 @@ impl DesktopDriver for Remote {
         stream.set_read_timeout(None)?;
         let control = stream.try_clone()?;
         cancel.check()?;
-        ipc::send(
-            &mut stream,
-            &Request::Run {
+        let request = if plan.anchor_image.is_some() {
+            Request::RunImage {
                 plan: Box::new(plan),
                 detach: false,
-            },
-            MAX_REQUEST,
-        )?;
+            }
+        } else {
+            Request::Run {
+                plan: Box::new(plan),
+                detach: false,
+            }
+        };
+        ipc::send(&mut stream, &request, MAX_REQUEST)?;
         with_cancel_signal(control, cancel, || {
             loop {
                 match read(&mut stream)? {

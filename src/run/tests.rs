@@ -24,6 +24,7 @@ struct Recorder {
     input_during_check_at: Option<usize>,
     moved: bool,
     locations: usize,
+    image_locations: usize,
     frames: std::collections::VecDeque<Frame>,
 }
 
@@ -32,8 +33,11 @@ impl DesktopDriver for Recorder {
         self.window.as_ref()
     }
 
-    fn locate(&mut self, label: &str, _: &Cancel) -> Result<Frame> {
-        ensure!(label == "搜尋" || label.is_empty(), "unexpected label");
+    fn locate(&mut self, anchor: Anchor<'_>, _: &Cancel) -> Result<Frame> {
+        match anchor {
+            Anchor::Text(label) => ensure!(label == "搜尋" || label.is_empty(), "unexpected label"),
+            Anchor::Image(_) => self.image_locations += 1,
+        }
         self.locations += 1;
         if let Some(frame) = self.frames.pop_front() {
             return Ok(frame);
@@ -110,6 +114,7 @@ fn two_points() -> Arc<Preview> {
     Arc::new(Preview {
         window: None,
         label: "搜尋".into(),
+        anchor_image: None,
         frame: test_frame(),
         actions: vec![
             Action::Click(Point { x: 0., y: 0. }),
@@ -121,16 +126,16 @@ fn two_points() -> Arc<Preview> {
 #[test]
 fn validates_entire_plan_before_dispatch() {
     let p = Point { x: 1., y: 2. };
-    assert!(validate(&[Action::Click(p)], 10, 10, "搜尋").is_ok());
-    assert!(validate(&[], 10, 10, "搜尋").is_err());
-    assert!(validate(&vec![Action::Click(p); 257], 10, 10, "搜尋").is_err());
+    assert!(validate(&[Action::Click(p)], 10, 10, true).is_ok());
+    assert!(validate(&[], 10, 10, true).is_err());
+    assert!(validate(&vec![Action::Click(p); 257], 10, 10, true).is_err());
     for x in [f64::NAN, f64::INFINITY, -0.01, 10., 1.5] {
         assert!(
             validate(
                 &[Action::Click(p), Action::Click(Point { x, y: p.y })],
                 10,
                 10,
-                "搜尋"
+                true
             )
             .is_err()
         );
@@ -206,9 +211,55 @@ fn rejects_wrong_component_and_unknown_label() {
     assert!(Runtime::new().unwrap().load(b"not wasm").is_err());
     assert!(
         Recorder::default()
-            .locate("找不到", &Cancel::default())
+            .locate(Anchor::Text("找不到"), &Cancel::default())
             .is_err()
     );
+}
+
+#[test]
+fn image_callback_survives_the_component_and_plan_round_trip() -> Result<()> {
+    let sample = image::GrayImage::from_fn(4, 4, |x, y| image::Luma([((x + y) * 30) as u8]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    sample.write_to(&mut png, ImageFormat::Png)?;
+    let source = format!(
+        "pub fn anchor_image() -> Vec<u8> {{ vec!{:?} }}\n\
+         use super::Point;\n\
+         pub fn plan(p: Point, _: u32, _: u32) -> Result<Vec<Point>, String> {{ Ok(vec![p]) }}",
+        png.into_inner(),
+    );
+    let window = Window {
+        pid: 41,
+        id: 42,
+        title: "Demo".into(),
+        app: "Test".into(),
+        bundle_id: None,
+        bounds: [0., 0., 2880., 1800.],
+    };
+    let mut driver = Recorder {
+        window: Some(window),
+        ..Recorder::default()
+    };
+    let job = Job {
+        source: Source::Rust(source),
+        mode: Mode::Preview,
+        ..sample_job()
+    };
+    let cache = tempfile::tempdir()?;
+    let mut plan = None;
+    job.run(&Runtime::new()?, cache.path(), &mut driver, |event| {
+        if let Progress::Plan(value) = event {
+            plan = Some(value);
+        }
+    })?;
+    let plan = plan.context("missing plan")?;
+    let decoded: Preview = serde_json::from_slice(&serde_json::to_vec(&*plan)?)?;
+    assert!(plan.matches(&decoded));
+    assert!(decoded.label.is_empty());
+    job.cancel
+        .execute_live(&decoded, &mut driver, &mut |_| {})?;
+    assert_eq!(driver.image_locations, 2);
+    assert_eq!(driver.sent.len(), 1);
+    Ok(())
 }
 
 #[test]

@@ -1,7 +1,10 @@
 //! One request per connection. Wire version 1 is part of the socket name.
 //! Neither scripts, file paths nor executable commands are accepted here.
-use crate::permissions::{Access, Missing};
 use crate::run::{Frame, Mode, Preview, Window};
+use crate::{
+    anchor_image::AnchorImage,
+    permissions::{Access, Missing},
+};
 use anyhow::{Context, Result, ensure};
 use cua_driver_contract::AppInfo;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -13,7 +16,7 @@ use std::{
 };
 
 pub const SOCKET: &str = "desktop-v1.sock";
-pub const MAX_REQUEST: usize = 128 * 1024;
+pub const MAX_REQUEST: usize = 256 * 1024;
 pub const MAX_REPLY: usize = 48 * 1024 * 1024;
 
 pub fn directory() -> Result<PathBuf> {
@@ -45,7 +48,18 @@ pub enum Request {
         mode: Mode,
         image: bool,
     },
+    LocateImage {
+        window: Window,
+        reference: AnchorImage,
+        mode: Mode,
+        image: bool,
+    },
     Run {
+        plan: Box<Preview>,
+        detach: bool,
+    },
+    // An older service must reject an image plan instead of ignoring its PNG.
+    RunImage {
         plan: Box<Preview>,
         detach: bool,
     },
